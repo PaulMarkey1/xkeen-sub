@@ -105,13 +105,19 @@ pub fn run_install_config_check() -> AppResult<()> {
             config.document.get("routing").and_then(Value::as_object).is_some()
         })).ok_or("Не найден файл с объектом routing. Невозможно установить балансировщик.")?;
 
-        let routing = configs[target].document["routing"].as_object_mut()
-            .ok_or("Поле routing должно быть объектом.")?;
-        if mode == "1" {
-            let selectors = available_outbound_tags(&configs);
-            if selectors.is_empty() {
+        // Collect outbound tags before mutably borrowing the selected routing object.
+        let selectors = if mode == "1" {
+            let tags = available_outbound_tags(&configs);
+            if tags.is_empty() {
                 return Err("Не найдено подходящих исходящих подключений. Балансировщик не установлен, чтобы не создавать пустой selector.".into());
             }
+            Some(tags)
+        } else {
+            None
+        };
+        let routing = configs[target].document["routing"].as_object_mut()
+            .ok_or("Поле routing должно быть объектом.")?;
+        if let Some(selectors) = selectors {
             routing.insert("balancers".to_owned(), Value::Array(vec![program_balancer(&selectors)]));
         } else {
             install_advanced_routing_template(routing);

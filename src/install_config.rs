@@ -135,7 +135,7 @@ pub fn run_install_config_check() -> AppResult<()> {
                     .collect::<Vec<_>>().join(", ");
                 info(&format!("  {}: {}", configs[*index].name, tags));
             }
-            warning("Замена восстановит полный шаблон Advanced. Пользовательских балансировщиков в этих файлах не обнаружено.");
+            warning("Будет установлен полный шаблон Advanced: стандартные балансировщики и правила routing заменят текущие правила в этих файлах.");
             if confirm("Заменить неполный шаблон актуальным шаблоном Advanced? (1 — да, 2 — нет): ")? {
                 for index in &incomplete_advanced {
                     let routing = configs[*index].document["routing"].as_object_mut()

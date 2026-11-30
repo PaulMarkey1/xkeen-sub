@@ -105,19 +105,17 @@ pub fn run_install_config_check() -> AppResult<()> {
             config.document.get("routing").and_then(Value::as_object).is_some()
         })).ok_or("Не найден файл с объектом routing. Невозможно установить балансировщик.")?;
 
-        let template = if mode == "1" {
+        let routing = configs[target].document["routing"].as_object_mut()
+            .ok_or("Поле routing должно быть объектом.")?;
+        if mode == "1" {
             let selectors = available_outbound_tags(&configs);
             if selectors.is_empty() {
                 return Err("Не найдено подходящих исходящих подключений. Балансировщик не установлен, чтобы не создавать пустой selector.".into());
             }
-            Value::Array(vec![program_balancer(&selectors)])
+            routing.insert("balancers".to_owned(), Value::Array(vec![program_balancer(&selectors)]));
         } else {
-            advanced_balancers_template()
-        };
-
-        let routing = configs[target].document["routing"].as_object_mut()
-            .ok_or("Поле routing должно быть объектом.")?;
-        routing.insert("balancers".to_owned(), template);
+            install_advanced_routing_template(routing);
+        }
         changed.insert(target);
         let mode_kind = if mode == "2" { RoutingMode::Advanced } else { RoutingMode::Simple };
         apply_routing_mode(&mut configs, mode_kind, Some(target), &mut changed)?;
@@ -140,7 +138,7 @@ pub fn run_install_config_check() -> AppResult<()> {
                 for index in &incomplete_advanced {
                     let routing = configs[*index].document["routing"].as_object_mut()
                         .ok_or("Поле routing должно быть объектом.")?;
-                    routing.insert("balancers".to_owned(), advanced_balancers_template());
+                    install_advanced_routing_template(routing);
                     changed.insert(*index);
                 }
                 apply_routing_mode(&mut configs, RoutingMode::Advanced, incomplete_advanced.first().copied(), &mut changed)?;
@@ -188,7 +186,7 @@ pub fn run_install_config_check() -> AppResult<()> {
                         Some(Value::Array(vec![program_balancer(&selectors)]))
                     }
                 } else {
-                    Some(advanced_balancers_template())
+                    Some(advanced_routing_template())
                 };
 
                 if let Some(replacement) = replacement {
@@ -198,7 +196,13 @@ pub fn run_install_config_check() -> AppResult<()> {
                     for index in &user_balancer_candidates {
                         let routing = configs[*index].document["routing"].as_object_mut()
                             .ok_or("Поле routing должно быть объектом.")?;
-                        routing.insert("balancers".to_owned(), replacement.clone());
+                        if mode == "2" {
+                            let template = replacement.as_object().ok_or("Шаблон Advanced должен быть объектом routing.")?;
+                            routing.insert("balancers".to_owned(), template["balancers"].clone());
+                            routing.insert("rules".to_owned(), template["rules"].clone());
+                        } else {
+                            routing.insert("balancers".to_owned(), replacement.clone());
+                        }
                         changed.insert(*index);
                         no_persistent_backup.insert(*index);
                     }
@@ -424,12 +428,44 @@ fn inspect_program_balancers(balancers: &[Value]) -> ProgramBalancerState {
     }
 }
 
-fn advanced_balancers_template() -> Value {
-    json!([
-        { "tag": "xkeen-sub-balancer", "fallbackTag": "loopback-out", "strategy": { "type": "leastPing" } },
-        { "tag": "xkeen-sub-balancer-rezerve", "fallbackTag": "loopback-out-rezerve", "strategy": { "type": "random" } },
-        { "tag": "xkeen-sub-rest", "fallbackTag": "direct", "strategy": { "type": "random" } }
-    ])
+fn advanced_routing_template() -> Value {
+    json!({
+        "balancers": [
+            {"fallbackTag":"loopback-out","selector":["direct"],"strategy":{"type":"leastPing"},"tag":"xkeen-sub-balancer"},
+            {"fallbackTag":"loopback-out-rezerve","selector":["direct"],"strategy":{"type":"leastPing"},"tag":"xkeen-sub-balancer-rezerve"},
+            {"fallbackTag":"direct","selector":["direct"],"strategy":{"type":"leastPing"},"tag":"xkeen-sub-rest"}
+        ],
+        "rules": [
+            {"balancerTag":"xkeen-sub-balancer-rezerve","inboundTag":["loopback-in"],"type":"field"},
+            {"balancerTag":"xkeen-sub-rest","inboundTag":["loopback-in-rezerve"],"type":"field"},
+            {"inboundTag":["api"],"outboundTag":"api"},
+            {
+                "domain":[
+                    r"regexp:^([\w\-\.]+\.)ru$",
+                    r"regexp:^([\w\-\.]+\.)yandex.net$",
+                    r"regexp:^([\w\-\.]+\.)su$",
+                    r"regexp:^([\w\-\.]+\.)xn--p1ai$",
+                    r"regexp:^([\w\-\.]+\.)xn--p1acf$",
+                    r"regexp:^([\w\-\.]+\.)xn--80asehdb$",
+                    r"regexp:^([\w\-\.]+\.)xn--c1avg$",
+                    r"regexp:^([\w\-\.]+\.)xn--80aswg$",
+                    r"regexp:^([\w\-\.]+\.)xn--80adxhks$",
+                    r"regexp:^([\w\-\.]+\.)moscow$",
+                    r"regexp:^([\w\-\.]+\.)xn--d1acj3b$"
+                ],
+                "inboundTag":["redirect","tproxy"],
+                "outboundTag":"direct"
+            },
+            {"balancerTag":"xkeen-sub-balancer","inboundTag":["redirect","tproxy"]},
+            {"balancerTag":"xkeen-sub-balancer","network":"tcp,udp","type":"field"}
+        ]
+    })
+}
+
+fn install_advanced_routing_template(routing: &mut serde_json::Map<String, Value>) {
+    let template = advanced_routing_template();
+    routing.insert("balancers".to_owned(), template["balancers"].clone());
+    routing.insert("rules".to_owned(), template["rules"].clone());
 }
 
 fn program_balancer(selectors: &[String]) -> Value {
@@ -781,16 +817,24 @@ mod tests {
     }
 
     #[test]
-    fn advanced_template_has_no_selectors_and_expected_fallbacks() {
-        let template = super::advanced_balancers_template();
-        assert_eq!(template.as_array().unwrap().len(), 3);
-        assert!(template.as_array().unwrap().iter().all(|item| item.get("selector").is_none()));
-        assert_eq!(template[0]["fallbackTag"], "loopback-out");
-        assert_eq!(template[0]["strategy"]["type"], "leastPing");
-        assert_eq!(template[1]["fallbackTag"], "loopback-out-rezerve");
-        assert_eq!(template[1]["strategy"]["type"], "random");
-        assert_eq!(template[2]["fallbackTag"], "direct");
-        assert_eq!(template[2]["strategy"]["type"], "random");
+    fn advanced_install_template_has_full_balancers_and_routing_rules() {
+        let template = super::advanced_routing_template();
+        let balancers = template["balancers"].as_array().unwrap();
+        assert_eq!(balancers.len(), 3);
+        assert!(balancers.iter().all(|item| item["selector"] == json!(["direct"])));
+        assert!(balancers.iter().all(|item| item["strategy"]["type"] == "leastPing"));
+        assert_eq!(balancers[0]["fallbackTag"], "loopback-out");
+        assert_eq!(balancers[1]["fallbackTag"], "loopback-out-rezerve");
+        assert_eq!(balancers[2]["fallbackTag"], "direct");
+        let rules = template["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 6);
+        assert_eq!(rules[0]["inboundTag"], json!(["loopback-in"]));
+        assert_eq!(rules[1]["inboundTag"], json!(["loopback-in-rezerve"]));
+        assert_eq!(rules[2], json!({"inboundTag":["api"],"outboundTag":"api"}));
+        assert_eq!(rules[3]["outboundTag"], "direct");
+        assert_eq!(rules[3]["domain"].as_array().unwrap().len(), 11);
+        assert_eq!(rules[4]["balancerTag"], "xkeen-sub-balancer");
+        assert_eq!(rules[5]["network"], "tcp,udp");
     }
 
     #[test]

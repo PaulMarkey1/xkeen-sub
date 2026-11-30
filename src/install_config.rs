@@ -428,7 +428,7 @@ fn inspect_program_balancers(balancers: &[Value]) -> ProgramBalancerState {
     }
 }
 
-fn advanced_routing_template() -> Value {
+pub(crate) fn advanced_routing_template() -> Value {
     json!({
         "balancers": [
             {"fallbackTag":"loopback-out","selector":["direct"],"strategy":{"type":"leastPing"},"tag":"xkeen-sub-balancer"},

@@ -86,6 +86,9 @@ pub(crate) fn switch_mode(target: BalancingMode) -> AppResult<()> {
     if target == BalancingMode::Advanced {
         warning("Правила routing будут заменены полным шаблоном Advanced. Пользовательские правила из текущего файла routing не сохранятся.");
     }
+    if target == BalancingMode::Simple {
+        warning("Правила routing будут заменены полным шаблоном Simple. Пользовательские правила из текущего файла routing не сохранятся.");
+    }
     if current == BalancingMode::Custom {
         warning("Пользовательские балансировщики будут полностью заменены шаблоном xkeen-sub. Пользовательские правила маршрутизации будут преобразованы по логике установщика.");
     }

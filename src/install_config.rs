@@ -118,7 +118,9 @@ pub fn run_install_config_check() -> AppResult<()> {
         let routing = configs[target].document["routing"].as_object_mut()
             .ok_or("Поле routing должно быть объектом.")?;
         if let Some(selectors) = selectors {
-            routing.insert("balancers".to_owned(), Value::Array(vec![program_balancer(&selectors)]));
+            let template = simple_routing_template();
+            routing.insert("balancers".to_owned(), template["balancers"].clone());
+            routing.insert("rules".to_owned(), template["rules"].clone());
         } else {
             install_advanced_routing_template(routing);
         }
@@ -189,7 +191,7 @@ pub fn run_install_config_check() -> AppResult<()> {
                         warning("Не найдено подходящих исходящих подключений. Замена отменена, чтобы не создавать пустой selector.");
                         None
                     } else {
-                        Some(Value::Array(vec![program_balancer(&selectors)]))
+                        Some(simple_routing_template())
                     }
                 } else {
                     Some(advanced_routing_template())
@@ -207,7 +209,9 @@ pub fn run_install_config_check() -> AppResult<()> {
                             routing.insert("balancers".to_owned(), template["balancers"].clone());
                             routing.insert("rules".to_owned(), template["rules"].clone());
                         } else {
-                            routing.insert("balancers".to_owned(), replacement.clone());
+                            let template = replacement.as_object().ok_or("Шаблон Simple должен быть объектом routing.")?;
+                            routing.insert("balancers".to_owned(), template["balancers"].clone());
+                            routing.insert("rules".to_owned(), template["rules"].clone());
                         }
                         changed.insert(*index);
                         no_persistent_backup.insert(*index);
@@ -432,6 +436,22 @@ fn inspect_program_balancers(balancers: &[Value]) -> ProgramBalancerState {
         3 => ProgramBalancerState::Advanced,
         _ => ProgramBalancerState::Ambiguous,
     }
+}
+
+pub(crate) fn simple_routing_template() -> Value {
+    json!({
+        "balancers": [
+            {"fallbackTag":"direct","selector":["direct"],"strategy":{"type":"leastPing"},"tag":"xkeen-sub-balancer"}
+        ],
+        "rules": [
+            {"inboundTag":["api"],"outboundTag":"api"},
+            {"port":"443","network":"udp","outboundTag":"block"},
+            {"protocol":["bittorrent"],"outboundTag":"direct"},
+            {"domain":["ext:geosite_v2fly.dat:category-ru","ext:geosite_v2fly.dat:steam"],"outboundTag":"direct"},
+            {"ip":["ext:zkeenip.dat:ru"],"outboundTag":"direct"},
+            {"network":"tcp,udp","balancerTag":"xkeen-sub-balancer"}
+        ]
+    })
 }
 
 pub(crate) fn advanced_routing_template() -> Value {
@@ -823,6 +843,22 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn simple_install_template_has_expected_managed_tag_and_rules() {
+        let template = super::simple_routing_template();
+        assert_eq!(template["balancers"].as_array().unwrap().len(), 1);
+        assert_eq!(template["balancers"][0]["tag"], PROGRAM_BALANCER_TAG);
+        assert_eq!(template["balancers"][0]["selector"], json!(["direct"]));
+        assert_eq!(template["balancers"][0]["fallbackTag"], "direct");
+        assert_eq!(template["rules"].as_array().unwrap().len(), 6);
+        assert_eq!(template["rules"][0], json!({"inboundTag":["api"],"outboundTag":"api"}));
+        assert_eq!(template["rules"][1], json!({"port":"443","network":"udp","outboundTag":"block"}));
+        assert_eq!(template["rules"][2], json!({"protocol":["bittorrent"],"outboundTag":"direct"}));
+        assert_eq!(template["rules"][3]["domain"], json!(["ext:geosite_v2fly.dat:category-ru","ext:geosite_v2fly.dat:steam"]));
+        assert_eq!(template["rules"][4]["ip"], json!(["ext:zkeenip.dat:ru"]));
+        assert_eq!(template["rules"][5]["balancerTag"], PROGRAM_BALANCER_TAG);
+    }
+
     fn advanced_install_template_has_full_balancers_and_routing_rules() {
         let template = super::advanced_routing_template();
         let balancers = template["balancers"].as_array().unwrap();

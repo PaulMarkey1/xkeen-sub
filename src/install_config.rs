@@ -843,7 +843,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn simple_install_template_has_expected_managed_tag_and_rules() {
         let template = super::simple_routing_template();
         assert_eq!(template["balancers"].as_array().unwrap().len(), 1);
@@ -859,6 +858,7 @@ mod tests {
         assert_eq!(template["rules"][5]["balancerTag"], PROGRAM_BALANCER_TAG);
     }
 
+    #[test]
     fn advanced_install_template_has_full_balancers_and_routing_rules() {
         let template = super::advanced_routing_template();
         let balancers = template["balancers"].as_array().unwrap();

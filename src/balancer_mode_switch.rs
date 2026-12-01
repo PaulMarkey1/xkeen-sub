@@ -83,6 +83,12 @@ pub(crate) fn switch_mode(target: BalancingMode) -> AppResult<()> {
     }
 
     warning(&format!("Текущий режим: {}. Будет установлен режим: {}.", mode_label(current), mode_label(target)));
+    if target == BalancingMode::Advanced {
+        warning("Правила routing будут заменены полным шаблоном Advanced. Пользовательские правила из текущего файла routing не сохранятся.");
+    }
+    if target == BalancingMode::Simple {
+        warning("Правила routing будут заменены полным шаблоном Simple. Пользовательские правила из текущего файла routing не сохранятся.");
+    }
     if current == BalancingMode::Custom {
         warning("Пользовательские балансировщики будут полностью заменены шаблоном xkeen-sub. Пользовательские правила маршрутизации будут преобразованы по логике установщика.");
     }
@@ -181,8 +187,8 @@ fn prepare_and_apply(docs: &mut Vec<ConfigDocument>, target: BalancingMode, back
     } else {
         json!([
             main_balancer,
-            {"tag":RESERVE_TAG,"selector":selector_tags.clone(),"fallbackTag":"loopback-out-rezerve","strategy":{"type":"random"}},
-            {"tag":REST_TAG,"selector":selector_tags.clone(),"fallbackTag":"direct","strategy":{"type":"random"}}
+            {"tag":RESERVE_TAG,"selector":selector_tags.clone(),"fallbackTag":"loopback-out-rezerve","strategy":{"type":"leastPing"}},
+            {"tag":REST_TAG,"selector":selector_tags.clone(),"fallbackTag":"direct","strategy":{"type":"leastPing"}}
         ])
     };
     for index in &routing_indices {
@@ -200,10 +206,16 @@ fn prepare_and_apply(docs: &mut Vec<ConfigDocument>, target: BalancingMode, back
     }
 
     if target == BalancingMode::Advanced {
-        let rules = docs[owner].value["routing"].as_object_mut().unwrap()
-            .entry("rules").or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut().ok_or("Поле routing.rules должно быть массивом.")?;
-        ensure_loopback_rules(rules);
+        let template = crate::install_config::advanced_routing_template();
+        let rules = template.get("rules").and_then(Value::as_array)
+            .ok_or("В шаблоне Advanced отсутствует массив routing.rules.")?.clone();
+        docs[owner].value["routing"]["rules"] = Value::Array(rules);
+    }
+    if target == BalancingMode::Simple {
+        let template = crate::install_config::simple_routing_template();
+        let rules = template.get("rules").and_then(Value::as_array)
+            .ok_or("В шаблоне Simple отсутствует массив routing.rules.")?.clone();
+        docs[owner].value["routing"]["rules"] = Value::Array(rules);
     }
 
     let initial_obs_tags = selector_tags.clone();

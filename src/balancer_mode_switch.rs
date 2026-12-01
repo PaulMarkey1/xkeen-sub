@@ -208,6 +208,12 @@ fn prepare_and_apply(docs: &mut Vec<ConfigDocument>, target: BalancingMode, back
             .ok_or("В шаблоне Advanced отсутствует массив routing.rules.")?.clone();
         docs[owner].value["routing"]["rules"] = Value::Array(rules);
     }
+    if target == BalancingMode::Simple {
+        let template = crate::install_config::simple_routing_template();
+        let rules = template.get("rules").and_then(Value::as_array)
+            .ok_or("В шаблоне Simple отсутствует массив routing.rules.")?.clone();
+        docs[owner].value["routing"]["rules"] = Value::Array(rules);
+    }
 
     let initial_obs_tags = selector_tags.clone();
     let mut obs_docs: Vec<(String, Value)> = docs.iter().map(|doc| (doc.file_name.clone(), doc.value.clone())).collect();

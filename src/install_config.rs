@@ -465,24 +465,10 @@ pub(crate) fn advanced_routing_template() -> Value {
             {"balancerTag":"xkeen-sub-balancer-rezerve","inboundTag":["loopback-in"],"type":"field"},
             {"balancerTag":"xkeen-sub-rest","inboundTag":["loopback-in-rezerve"],"type":"field"},
             {"inboundTag":["api"],"outboundTag":"api"},
-            {
-                "domain":[
-                    r"regexp:^([\w\-\.]+\.)ru$",
-                    r"regexp:^([\w\-\.]+\.)yandex.net$",
-                    r"regexp:^([\w\-\.]+\.)su$",
-                    r"regexp:^([\w\-\.]+\.)xn--p1ai$",
-                    r"regexp:^([\w\-\.]+\.)xn--p1acf$",
-                    r"regexp:^([\w\-\.]+\.)xn--80asehdb$",
-                    r"regexp:^([\w\-\.]+\.)xn--c1avg$",
-                    r"regexp:^([\w\-\.]+\.)xn--80aswg$",
-                    r"regexp:^([\w\-\.]+\.)xn--80adxhks$",
-                    r"regexp:^([\w\-\.]+\.)moscow$",
-                    r"regexp:^([\w\-\.]+\.)xn--d1acj3b$"
-                ],
-                "inboundTag":["redirect","tproxy"],
-                "outboundTag":"direct"
-            },
-            {"balancerTag":"xkeen-sub-balancer","inboundTag":["redirect","tproxy"]},
+            {"port":"443","network":"udp","outboundTag":"block"},
+            {"protocol":["bittorrent"],"outboundTag":"direct"},
+            {"domain":["ext:geosite_v2fly.dat:category-ru","ext:geosite_v2fly.dat:steam"],"outboundTag":"direct"},
+            {"ip":["ext:zkeenip.dat:ru"],"outboundTag":"direct"},
             {"balancerTag":"xkeen-sub-balancer","network":"tcp,udp","type":"field"}
         ]
     })
@@ -869,14 +855,30 @@ mod tests {
         assert_eq!(balancers[1]["fallbackTag"], "loopback-out-rezerve");
         assert_eq!(balancers[2]["fallbackTag"], "direct");
         let rules = template["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 6);
-        assert_eq!(rules[0]["inboundTag"], json!(["loopback-in"]));
-        assert_eq!(rules[1]["inboundTag"], json!(["loopback-in-rezerve"]));
+        assert_eq!(rules.len(), 8);
+        assert_eq!(rules[0], json!({
+            "balancerTag":"xkeen-sub-balancer-rezerve",
+            "inboundTag":["loopback-in"],
+            "type":"field"
+        }));
+        assert_eq!(rules[1], json!({
+            "balancerTag":"xkeen-sub-rest",
+            "inboundTag":["loopback-in-rezerve"],
+            "type":"field"
+        }));
         assert_eq!(rules[2], json!({"inboundTag":["api"],"outboundTag":"api"}));
-        assert_eq!(rules[3]["outboundTag"], "direct");
-        assert_eq!(rules[3]["domain"].as_array().unwrap().len(), 11);
-        assert_eq!(rules[4]["balancerTag"], "xkeen-sub-balancer");
-        assert_eq!(rules[5]["network"], "tcp,udp");
+        assert_eq!(rules[3], json!({"port":"443","network":"udp","outboundTag":"block"}));
+        assert_eq!(rules[4], json!({"protocol":["bittorrent"],"outboundTag":"direct"}));
+        assert_eq!(rules[5], json!({
+            "domain":["ext:geosite_v2fly.dat:category-ru","ext:geosite_v2fly.dat:steam"],
+            "outboundTag":"direct"
+        }));
+        assert_eq!(rules[6], json!({"ip":["ext:zkeenip.dat:ru"],"outboundTag":"direct"}));
+        assert_eq!(rules[7], json!({
+            "balancerTag":"xkeen-sub-balancer",
+            "network":"tcp,udp",
+            "type":"field"
+        }));
     }
 
     #[test]

@@ -304,6 +304,22 @@ mod tests {
     }
 
     #[test]
+    fn malformed_managed_loopbacks_are_replaced_with_exact_templates() {
+        let mut outbounds = vec![
+            json!({"tag":"node","protocol":"vless"}),
+            json!({"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"wrong"}}),
+            json!({"tag":"loopback-out-rezerve","protocol":"freedom"}),
+        ];
+        super::ensure_loopback_outbounds(&mut outbounds, true).unwrap();
+        assert_eq!(outbounds[1], json!({
+            "tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}
+        }));
+        assert_eq!(outbounds[2], json!({
+            "tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}
+        }));
+    }
+
+    #[test]
     fn selector_tags_exclude_service_protocols_and_api_tag() {
         use std::collections::HashSet;
         let outbounds = vec![

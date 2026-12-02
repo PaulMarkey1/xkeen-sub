@@ -17,15 +17,17 @@ else
     C_RESET=''
 fi
 
-printf '%b\n' "${C_BLUE}       ╱╲"
-printf '%b\n' "      ╱  ╲       ${C_CYAN}X K E E N  /  S U B${C_RESET}"
-printf '%b\n' "     ╱ ╲╱ ╲      ${C_WHITE}SUBSCRIPTION MANAGER${C_RESET}"
-printf '%b\n' "    ╱      ╲"
-printf '%b\n' "${C_DIM}  ─────────────────────────────────────────${C_RESET}"
-printf '%b\n' "  ${C_CYAN}УСТАНОВКА${C_RESET}  ${C_DIM}·${C_RESET}  ${C_WHITE}XKeen configuration companion${C_RESET}"
-printf '%b\n' "${C_DIM}  ─────────────────────────────────────────${C_RESET}"
+printf '%b\n' "${C_BLUE}━━━━━━━╮"
+printf '%b\n' "${C_CYAN}       ╰━━╮"
+printf '%b\n' "  ${C_WHITE}╭──────────────────────────╮"
+printf '%b\n' "  ${C_WHITE}│      XKEEN-SUB          │"
+printf '%b\n' "  ${C_CYAN}╰──────────────────────────╯"
+printf '%b\n' "${C_BLUE}╭━━╯"
+printf '%b\n' "${C_CYAN}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+printf '%b\n' "  ${C_WHITE}УПРАВЛЕНИЕ ПОДПИСКАМИ XRAY"
+printf '%b\n' "  ${C_CYAN}УСТАНОВКА"
+printf '%b\n' "${C_DIM}  ───────────────────────────${C_RESET}"
 printf '\n'
-
 
 REPO="PaulMarkey1/xkeen-sub"
 BIN_NAME="xkeen-sub"

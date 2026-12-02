@@ -671,6 +671,7 @@ fn ensure_outbound_file(
     changed: &mut HashSet<usize>,
 ) -> AppResult<()> {
     const MANAGED_TAGS: [&str; 4] = ["loopback-out", "loopback-out-rezerve", "direct", "block"];
+    const LOOPBACK_TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
 
     let destination = if let Some(index) = configs.iter().position(|config| config.name == "04_outbounds.json") {
         index

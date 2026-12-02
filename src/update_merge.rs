@@ -142,19 +142,21 @@ pub(crate) fn ensure_service_outbounds(outbounds: &mut Vec<Value>) -> AppResult<
 
 pub(crate) fn ensure_loopback_outbounds(outbounds: &mut Vec<Value>, advanced: bool) -> AppResult<()> {
     const TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
-    let primary = outbounds.iter().find(|item| item.get("tag").and_then(Value::as_str) == Some(TAGS[0])
-        && item.get("protocol").and_then(Value::as_str) == Some("loopback")).cloned();
-    let reserve = outbounds.iter().find(|item| item.get("tag").and_then(Value::as_str) == Some(TAGS[1])
-        && item.get("protocol").and_then(Value::as_str) == Some("loopback")).cloned();
+    let primary = serde_json::json!({
+        "tag": TAGS[0], "protocol": "loopback",
+        "settings": { "inboundTag": "loopback-in" }
+    });
+    let reserve = serde_json::json!({
+        "tag": TAGS[1], "protocol": "loopback",
+        "settings": { "inboundTag": "loopback-in-rezerve" }
+    });
+    // These tags are owned by xkeen-sub. Rebuild them exactly so malformed or
+    // stale loopback settings cannot survive a mode switch.
     outbounds.retain(|item| !item.get("tag").and_then(Value::as_str)
         .map(|tag| TAGS.contains(&tag)).unwrap_or(false));
     if advanced {
-        outbounds.push(primary.unwrap_or_else(|| serde_json::json!({
-            "tag":TAGS[0],"protocol":"loopback","settings":{"inboundTag":"loopback-in"}
-        })));
-        outbounds.push(reserve.unwrap_or_else(|| serde_json::json!({
-            "tag":TAGS[1],"protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}
-        })));
+        outbounds.push(primary);
+        outbounds.push(reserve);
     }
     Ok(())
 }

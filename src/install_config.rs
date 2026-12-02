@@ -37,6 +37,7 @@ pub fn run_install_config_check() -> AppResult<()> {
     }
 
     let mut changed = HashSet::<usize>::new();
+    ensure_api_file(&mut configs, config_dir, &mut changed)?;
 
     for config in &configs {
         if let Some(routing_value) = config.document.get("routing") {
@@ -342,6 +343,53 @@ fn load_configs(config_dir: &Path) -> AppResult<Vec<ConfigFile>> {
         configs.push(ConfigFile { path, name, original, document });
     }
     Ok(configs)
+}
+
+/// Creates or replaces the dedicated 00_api config with the xkeen-sub API template.
+fn ensure_api_file(
+    configs: &mut Vec<ConfigFile>,
+    config_dir: &Path,
+    changed: &mut HashSet<usize>,
+) -> AppResult<()> {
+    let template = json!({
+        "api": {
+            "services": ["RoutingService", "StatsService"],
+            "tag": "api"
+        },
+        "inbounds": [
+            {
+                "protocol": "tunnel",
+                "listen": "127.0.0.1",
+                "port": 10085,
+                "settings": { "address": "127.0.0.1" },
+                "tag": "api"
+            },
+            {
+                "protocol": "http",
+                "listen": "127.0.0.1",
+                "port": 10808,
+                "tag": "probe"
+            }
+        ]
+    });
+
+    let existing = configs.iter().position(|config| {
+        Path::new(&config.name).file_stem().and_then(|stem| stem.to_str()) == Some("00_api")
+    });
+    let index = if let Some(index) = existing {
+        configs[index].document = template;
+        index
+    } else {
+        configs.push(ConfigFile {
+            path: config_dir.join("00_api.json"),
+            name: "00_api.json".to_owned(),
+            original: String::new(),
+            document: template,
+        });
+        configs.len() - 1
+    };
+    changed.insert(index);
+    Ok(())
 }
 
 fn is_json_config(path: &Path) -> bool {
@@ -874,6 +922,42 @@ mod tests {
 
     fn inspect(value: serde_json::Value) -> super::ProgramBalancerState {
         super::inspect_program_balancers(value.as_array().expect("balancers must be an array"))
+    }
+
+    #[test]
+    fn creates_missing_00_api_with_the_required_template() {
+        let dir = std::path::Path::new("/tmp/xkeen-sub-test");
+        let mut configs = Vec::new();
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_api_file(&mut configs, dir, &mut changed).unwrap();
+        assert_eq!(configs[0].name, "00_api.json");
+        assert_eq!(configs[0].document, json!({
+            "api": {"services":["RoutingService","StatsService"],"tag":"api"},
+            "inbounds": [
+                {"protocol":"tunnel","listen":"127.0.0.1","port":10085,
+                 "settings":{"address":"127.0.0.1"},"tag":"api"},
+                {"protocol":"http","listen":"127.0.0.1","port":10808,"tag":"probe"}
+            ]
+        }));
+        assert!(changed.contains(&0));
+    }
+
+    #[test]
+    fn replaces_existing_00_api_configuration_with_the_required_template() {
+        let dir = std::path::Path::new("/tmp/xkeen-sub-test");
+        let mut configs = vec![super::ConfigFile {
+            path: dir.join("00_api.json"),
+            name: "00_api.json".to_owned(),
+            original: "{}".to_owned(),
+            document: json!({"api":{"services":["OldService"]},"inbounds":[],"custom":true}),
+        }];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_api_file(&mut configs, dir, &mut changed).unwrap();
+        assert_eq!(configs[0].document["api"]["services"], json!(["RoutingService","StatsService"]));
+        assert_eq!(configs[0].document["inbounds"][0]["protocol"], "tunnel");
+        assert_eq!(configs[0].document["inbounds"][1]["tag"], "probe");
+        assert!(configs[0].document.get("custom").is_none());
+        assert!(changed.contains(&0));
     }
 
     #[test]

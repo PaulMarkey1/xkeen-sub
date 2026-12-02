@@ -1183,7 +1183,7 @@ mod tests {
         assert_eq!(outbounds[4], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
         assert!(changed.contains(&1));
         changed.clear();
-        super::ensure_outbound_file(&mut configs, true, &mut changed).unwrap();
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), true, &mut changed).unwrap();
         assert_eq!(configs[1].document["outbounds"].as_array().unwrap().len(), 5);
         assert!(changed.is_empty(), "a second installer run must be a no-op");
     }
@@ -1197,7 +1197,7 @@ mod tests {
             document: json!({"legacy":{"must":"be removed"},"tag":"outbounds"}),
         }];
         let mut changed = std::collections::HashSet::new();
-        super::ensure_outbound_file(&mut configs, true, &mut changed).unwrap();
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), true, &mut changed).unwrap();
         assert_eq!(configs[0].document, json!({"outbounds":[
             {"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}},
             {"tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}},

@@ -742,7 +742,16 @@ fn ensure_required_outbound(outbounds: &mut Vec<Value>, tag: &str, protocol: &st
     let existing = outbounds.iter().find(|item| item.get("tag").and_then(Value::as_str) == Some(tag)
         && item.get("protocol").and_then(Value::as_str) == Some(protocol)).cloned();
     outbounds.retain(|item| item.get("tag").and_then(Value::as_str) != Some(tag));
-    outbounds.push(existing.unwrap_or_else(|| json!({"tag":tag,"protocol":protocol})));
+    let required = if tag == "block" && protocol == "blackhole" {
+        json!({
+            "protocol": "blackhole",
+            "settings": { "response": { "type": "http" } },
+            "tag": "block"
+        })
+    } else {
+        json!({"tag":tag,"protocol":protocol})
+    };
+    outbounds.push(existing.unwrap_or(required));
 }
 
 fn observatory_template() -> Value {

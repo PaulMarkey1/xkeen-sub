@@ -73,7 +73,7 @@ impl fmt::Display for XrayTestError {
                 } else {
                     write!(
                         formatter,
-                        "Проверка Xray завершилась ошибкой (код процесса: {status}).\\nДиагностика Xray:\\n{diagnostics}"
+                        "Проверка Xray завершилась ошибкой (код процесса: {status}).\nДиагностика Xray:\n{diagnostics}"
                     )
                 }
             },

@@ -740,7 +740,8 @@ fn ensure_outbound_file(
 
 fn ensure_required_outbound(outbounds: &mut Vec<Value>, tag: &str, protocol: &str) {
     let existing = outbounds.iter().find(|item| item.get("tag").and_then(Value::as_str) == Some(tag)
-        && item.get("protocol").and_then(Value::as_str) == Some(protocol)).cloned();
+        && item.get("protocol").and_then(Value::as_str) == Some(protocol)
+        && (tag != "block" || item.get("settings") == Some(&json!({"response":{"type":"http"}})))).cloned();
     outbounds.retain(|item| item.get("tag").and_then(Value::as_str) != Some(tag));
     let required = if tag == "block" && protocol == "blackhole" {
         json!({
@@ -1038,7 +1039,7 @@ mod tests {
                 "outbounds": [
                     {"tag":"proxy-a","protocol":"vless"},
                     {"tag":"direct","protocol":"freedom"},
-                    {"tag":"block","protocol":"blackhole"}
+                    {"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}
                 ],
                 "routing": {
                     "balancers": [],

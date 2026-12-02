@@ -83,6 +83,7 @@ pub fn run_install_config_check() -> AppResult<()> {
     }
 
     let mut no_persistent_backup = HashSet::<usize>::new();
+    let mut advanced_owner: Option<usize> = None;
 
     // If there are no balancers at all, ask which xkeen-sub template to install.
     let any_nonempty_balancers = configs.iter().any(|config| {
@@ -105,19 +106,9 @@ pub fn run_install_config_check() -> AppResult<()> {
             config.document.get("routing").and_then(Value::as_object).is_some()
         })).ok_or("Не найден файл с объектом routing. Невозможно установить балансировщик.")?;
 
-        // Collect outbound tags before mutably borrowing the selected routing object.
-        let selectors = if mode == "1" {
-            let tags = available_outbound_tags(&configs);
-            if tags.is_empty() {
-                return Err("Не найдено подходящих исходящих подключений. Балансировщик не установлен, чтобы не создавать пустой selector.".into());
-            }
-            Some(tags)
-        } else {
-            None
-        };
         let routing = configs[target].document["routing"].as_object_mut()
             .ok_or("Поле routing должно быть объектом.")?;
-        if let Some(selectors) = selectors {
+        if mode == "1" {
             let template = simple_routing_template();
             routing.insert("balancers".to_owned(), template["balancers"].clone());
             routing.insert("rules".to_owned(), template["rules"].clone());
@@ -127,6 +118,9 @@ pub fn run_install_config_check() -> AppResult<()> {
         changed.insert(target);
         let mode_kind = if mode == "2" { RoutingMode::Advanced } else { RoutingMode::Simple };
         apply_routing_mode(&mut configs, mode_kind, Some(target), &mut changed)?;
+        if mode == "2" {
+            advanced_owner = Some(target);
+        }
         success(if mode == "1" {
             "Установлен шаблон Simple."
         } else {
@@ -150,6 +144,7 @@ pub fn run_install_config_check() -> AppResult<()> {
                     changed.insert(*index);
                 }
                 apply_routing_mode(&mut configs, RoutingMode::Advanced, incomplete_advanced.first().copied(), &mut changed)?;
+                advanced_owner = incomplete_advanced.first().copied();
                 success("Шаблон Advanced восстановлен, правила маршрутизации проверены.");
             } else {
                 info("Неполный шаблон Advanced оставлен без изменений.");
@@ -163,6 +158,7 @@ pub fn run_install_config_check() -> AppResult<()> {
         }
         if !advanced_configs.is_empty() {
             apply_routing_mode(&mut configs, RoutingMode::Advanced, advanced_configs.first().copied(), &mut changed)?;
+            advanced_owner = advanced_configs.first().copied();
         }
 
         if !user_balancer_candidates.is_empty() {
@@ -186,13 +182,7 @@ pub fn run_install_config_check() -> AppResult<()> {
                 info("  2 — Advanced");
                 let mode = read_choice("Ваш выбор: ", &["1", "2"])?;
                 let replacement = if mode == "1" {
-                    let selectors = available_outbound_tags(&configs);
-                    if selectors.is_empty() {
-                        warning("Не найдено подходящих исходящих подключений. Замена отменена, чтобы не создавать пустой selector.");
-                        None
-                    } else {
-                        Some(simple_routing_template())
-                    }
+                    Some(simple_routing_template())
                 } else {
                     Some(advanced_routing_template())
                 };
@@ -218,6 +208,9 @@ pub fn run_install_config_check() -> AppResult<()> {
                     }
                     let mode_kind = if mode == "2" { RoutingMode::Advanced } else { RoutingMode::Simple };
                     apply_routing_mode(&mut configs, mode_kind, user_balancer_candidates.first().copied(), &mut changed)?;
+                    if mode == "2" {
+                        advanced_owner = user_balancer_candidates.first().copied();
+                    }
                     success(if mode == "1" {
                         "Установлен шаблон Simple, пользовательские правила перенаправлены на основной балансировщик."
                     } else {
@@ -245,6 +238,10 @@ pub fn run_install_config_check() -> AppResult<()> {
                 }
             }
         }
+    }
+
+    if let Some(owner) = advanced_owner {
+        ensure_loopback_outbounds(&mut configs, owner, &mut changed)?;
     }
 
     // Check every top-level Observatory variant in every JSON/JSONC file.
@@ -667,6 +664,64 @@ fn ensure_loopback_rules(rules: &mut Vec<Value>) -> bool {
     changed
 }
 
+/// Keeps the two managed loopback outbounds in 04_routing (when present),
+/// appending them after existing outbounds. Falls back to the routing owner
+/// on installations whose routing config has a different filename.
+fn ensure_loopback_outbounds(
+    configs: &mut [ConfigFile],
+    routing_owner: usize,
+    changed: &mut HashSet<usize>,
+) -> AppResult<()> {
+    const MANAGED_TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
+    let destination = configs.iter()
+        .position(|config| config.name.starts_with("04_routing."))
+        .unwrap_or(routing_owner);
+
+    let destination_before = configs[destination].document.get("outbounds").cloned();
+
+    // These tags are reserved for xkeen-sub. Remove stale copies from any
+    // config first, preventing duplicate outbound tags in Xray's merged config.
+    for (index, config) in configs.iter_mut().enumerate() {
+        let Some(outbounds) = config.document.get_mut("outbounds") else {
+            continue;
+        };
+        let array = outbounds.as_array_mut()
+            .ok_or_else(|| format!("Поле outbounds в {} должно быть массивом.", config.name))?;
+        let before = array.len();
+        array.retain(|outbound| {
+            !outbound.get("tag").and_then(Value::as_str)
+                .map(|tag| MANAGED_TAGS.contains(&tag))
+                .unwrap_or(false)
+        });
+        if array.len() != before && index != destination {
+            changed.insert(index);
+        }
+    }
+
+    let destination_name = configs[destination].name.clone();
+    let root = configs[destination].document.as_object_mut()
+        .ok_or_else(|| format!("Корень {} должен быть объектом.", destination_name))?;
+    let outbounds = root.entry("outbounds")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| format!("Поле outbounds в {} должно быть массивом.", destination_name))?;
+
+    outbounds.push(json!({
+        "tag": "loopback-out",
+        "protocol": "loopback",
+        "settings": { "inboundTag": "loopback-in" }
+    }));
+    outbounds.push(json!({
+        "tag": "loopback-out-rezerve",
+        "protocol": "loopback",
+        "settings": { "inboundTag": "loopback-in-rezerve" }
+    }));
+    if destination_before != Some(Value::Array(outbounds.clone())) {
+        changed.insert(destination);
+    }
+    Ok(())
+}
+
 fn observatory_template() -> Value {
     json!({
         "subjectSelector": [],
@@ -980,6 +1035,73 @@ mod tests {
         assert_eq!(rules[2]["outboundTag"], "block");
         assert_eq!(rules[3]["balancerTag"], super::PROGRAM_BALANCER_TAG);
         assert_eq!(rules[3]["ip"], json!(["1.2.3.4"]));
+    }
+
+    #[test]
+    fn advanced_loopback_outbounds_are_appended_to_04_routing_and_are_idempotent() {
+        let mut configs = vec![
+            super::ConfigFile {
+                path: std::path::PathBuf::from("05_routing.json"),
+                name: "05_routing.json".to_owned(),
+                original: String::new(),
+                document: json!({"routing":{"rules":[]}}),
+            },
+            super::ConfigFile {
+                path: std::path::PathBuf::from("04_routing.json"),
+                name: "04_routing.json".to_owned(),
+                original: String::new(),
+                document: json!({"outbounds":[{"tag":"existing","protocol":"vless"}]}),
+            }
+        ];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
+
+        let outbounds = configs[1].document["outbounds"].as_array().unwrap();
+        assert_eq!(outbounds.len(), 3);
+        assert_eq!(outbounds[1], json!({
+            "tag":"loopback-out",
+            "protocol":"loopback",
+            "settings":{"inboundTag":"loopback-in"}
+        }));
+        assert_eq!(outbounds[2], json!({
+            "tag":"loopback-out-rezerve",
+            "protocol":"loopback",
+            "settings":{"inboundTag":"loopback-in-rezerve"}
+        }));
+        assert!(changed.contains(&1));
+
+        changed.clear();
+        super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
+        assert_eq!(configs[1].document["outbounds"].as_array().unwrap().len(), 3);
+        assert!(changed.is_empty(), "a second installer run must be a no-op");
+    }
+
+    #[test]
+    fn advanced_loopback_outbounds_are_moved_from_other_files_without_duplicates() {
+        let mut configs = vec![
+            super::ConfigFile {
+                path: std::path::PathBuf::from("04_routing.json"),
+                name: "04_routing.json".to_owned(),
+                original: String::new(),
+                document: json!({"routing":{"rules":[]},"outbounds":[]}),
+            },
+            super::ConfigFile {
+                path: std::path::PathBuf::from("04_outbounds.json"),
+                name: "04_outbounds.json".to_owned(),
+                original: String::new(),
+                document: json!({"outbounds":[
+                    {"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}},
+                    {"tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}}
+                ]}),
+            }
+        ];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
+
+        assert_eq!(configs[0].document["outbounds"].as_array().unwrap().len(), 2);
+        assert!(configs[1].document["outbounds"].as_array().unwrap().is_empty());
+        assert!(changed.contains(&0));
+        assert!(changed.contains(&1));
     }
 
     #[test]

@@ -63,14 +63,20 @@ impl fmt::Display for XrayTestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(message) => formatter.write_str(message),
-            Self::Process(failure) => write!(
-                formatter,
-                "Проверка Xray завершилась ошибкой (код процесса: {}).",
-                failure
-                    .exit_code
+            Self::Process(failure) => {
+                let status = failure.exit_code
                     .map(|code| code.to_string())
-                    .unwrap_or_else(|| failure.process_status.clone())
-            ),
+                    .unwrap_or_else(|| failure.process_status.clone());
+                let diagnostics = failure.combined_diagnostics();
+                if diagnostics.is_empty() {
+                    write!(formatter, "Проверка Xray завершилась ошибкой (код процесса: {status}).")
+                } else {
+                    write!(
+                        formatter,
+                        "Проверка Xray завершилась ошибкой (код процесса: {status}).\nДиагностика Xray:\n{diagnostics}"
+                    )
+                }
+            },
         }
     }
 }
@@ -229,7 +235,7 @@ impl Drop for TemporaryResources {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_info_lines, safe_file_name, XrayProcessFailure};
+    use super::{filter_info_lines, safe_file_name, XrayProcessFailure, XrayTestError};
 
     #[test]
     fn removes_info_lines_case_insensitively_and_keeps_other_diagnostics() {
@@ -263,4 +269,18 @@ mod tests {
             "stdout diagnostic\nstderr diagnostic"
         );
     }
+    #[test]
+    fn process_error_display_includes_xray_stdout_and_stderr() {
+        let error = XrayTestError::Process(XrayProcessFailure {
+            exit_code: Some(23),
+            process_status: "exit status: 23".to_owned(),
+            stdout: "stdout diagnostic".to_owned(),
+            stderr: "stderr diagnostic".to_owned(),
+        });
+        let display = error.to_string();
+        assert!(display.contains("код процесса: 23"));
+        assert!(display.contains("stdout diagnostic"));
+        assert!(display.contains("stderr diagnostic"));
+    }
+
 }

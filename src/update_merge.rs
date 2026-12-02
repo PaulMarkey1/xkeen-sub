@@ -120,6 +120,7 @@ pub(crate) fn ensure_service_outbounds(outbounds: &mut Vec<Value>) -> AppResult<
         let matching = outbounds.iter().find(|item| {
             item.get("tag").and_then(Value::as_str) == Some(tag)
                 && item.get("protocol").and_then(Value::as_str) == Some(protocol)
+                && (tag != "block" || item.get("settings") == Some(&serde_json::json!({"response":{"type":"http"}})))
         }).cloned();
         let already_valid = matching.is_some();
         outbounds.retain(|item| item.get("tag").and_then(Value::as_str) != Some(tag));

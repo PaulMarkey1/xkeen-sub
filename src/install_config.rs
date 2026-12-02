@@ -247,6 +247,7 @@ pub fn run_install_config_check() -> AppResult<()> {
 
     ensure_outbound_file(
         &mut configs,
+        config_dir,
         advanced_owner.is_some() || preserve_loopback_outbounds,
         &mut changed,
     )?;
@@ -724,6 +725,7 @@ fn ensure_loopback_rules(rules: &mut Vec<Value>) -> bool {
 /// scratch with only the required service and (in Advanced mode) loopback outbounds.
 fn ensure_outbound_file(
     configs: &mut Vec<ConfigFile>,
+    config_dir: &Path,
     advanced: bool,
     changed: &mut HashSet<usize>,
 ) -> AppResult<()> {
@@ -733,7 +735,7 @@ fn ensure_outbound_file(
     let destination = if let Some(index) = configs.iter().position(|config| config.name == "04_outbounds.json") {
         index
     } else {
-        let path = Path::new(CONFIG_DIR).join("04_outbounds.json");
+        let path = config_dir.join("04_outbounds.json");
         configs.push(ConfigFile {
             path,
             name: "04_outbounds.json".to_owned(),
@@ -1172,7 +1174,7 @@ mod tests {
             }
         ];
         let mut changed = std::collections::HashSet::new();
-        super::ensure_outbound_file(&mut configs, true, &mut changed).unwrap();
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), true, &mut changed).unwrap();
         let outbounds = configs[1].document["outbounds"].as_array().unwrap();
         assert_eq!(outbounds.len(), 5);
         assert_eq!(outbounds[1]["tag"], "loopback-out");
@@ -1226,7 +1228,7 @@ mod tests {
             }
         ];
         let mut changed = std::collections::HashSet::new();
-        super::ensure_outbound_file(&mut configs, false, &mut changed).unwrap();
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), false, &mut changed).unwrap();
         let outbounds = configs[0].document["outbounds"].as_array().unwrap();
         assert_eq!(outbounds.len(), 3);
         assert_eq!(outbounds[0]["tag"], "node");

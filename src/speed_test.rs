@@ -14,7 +14,7 @@ const XRAY_DEFAULT: &str = "/opt/sbin/xray";
 const CURL_BIN: &str = "/opt/bin/curl";
 const TEST_HOST: &str = "https://speed.cloudflare.com/__down?bytes=";
 const STAGE_SIZES: [u64; 3] = [512_000, 5_000_000, 10_000_000];
-const STAGE_TIMEOUTS: [u64; 3] = [3, 7, 15];
+const STAGE_TIMEOUTS: [u64; 3] = [5, 10, 20];
 const FIRST_STAGE_BATCH: usize = 5;
 
 /// Selects one outbound using staged parallel throughput tests.
@@ -34,9 +34,9 @@ pub(crate) fn rank_outbounds_speed(
 
     println!();
     println!("Тестирование подключений без общего ограничения времени.");
-    println!("Этап 1: все {} подключений, 3 прогона, группы по {}, 512 КБ, тайм-аут 3 с.", candidates.len(), FIRST_STAGE_BATCH);
-    println!("Этап 2: до 10 подключений, 3 прогона, группы по 5, 5 МБ, тайм-аут 7 с.");
-    println!("Этап 3: до 3 финалистов, 3 одновременных прогона по 10 МБ, тайм-аут 15 с.");
+    println!("Этап 1: все {} подключений, 3 прогона, группы по {}, 512 КБ, тайм-аут 5 с.", candidates.len(), FIRST_STAGE_BATCH);
+    println!("Этап 2: до 10 подключений, 3 прогона, группы по 5, 5 МБ, тайм-аут 10 с.");
+    println!("Этап 3: до 3 финалистов, 3 одновременных прогона по 10 МБ, тайм-аут 20 с.");
 
     let total_started = Instant::now();
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

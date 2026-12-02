@@ -27,7 +27,7 @@ pub(crate) fn is_advanced_mode() -> AppResult<bool> {
         .find(|doc| doc.file_name == ROUTING_FILE)
         .or_else(|| docs.iter().find(|doc| doc.value.get("routing").is_some()))
         .ok_or("Не найдена конфигурация routing.")?;
-    Ok(crate::balancer::detect_balancing_mode(&routing.value)
+    Ok(crate::balancer::detect_managed_balancing_mode(&routing.value)
         == crate::balancer::BalancingMode::Advanced)
 }
 
@@ -152,7 +152,7 @@ fn prepare_configuration(
         .insert("outbounds".to_owned(), Value::Array(final_outbounds.clone()));
     docs[outbound_index].value = outbound_doc;
 
-    let balancing_mode = crate::balancer::detect_balancing_mode(&docs[routing_index].value);
+    let balancing_mode = crate::balancer::detect_managed_balancing_mode(&docs[routing_index].value);
     match balancing_mode {
         crate::balancer::BalancingMode::NotConfigured => {
             info("Режим балансировки: не настроен. Будет создан простой балансировщик xkeen-sub.");
@@ -181,6 +181,13 @@ fn prepare_configuration(
     }
 
 
+    if matches!(
+        balancing_mode,
+        crate::balancer::BalancingMode::IncompleteAdvanced | crate::balancer::BalancingMode::Ambiguous
+    ) {
+        return Err("Обнаружена неполная или неоднозначная структура служебных балансировщиков. Автоматическое обновление остановлено: восстановите комплект тегов xkeen-sub вручную.".into());
+    }
+
     let original_routing = docs[routing_index].value.clone();
     let balancer = prepare_balancers(
         &mut docs[routing_index].value, &working, &tags, &api_tags
@@ -196,6 +203,15 @@ fn prepare_configuration(
         // Keep the three existing selectors intact until the helper Xray has
         // returned enough information to choose the new main/reserve nodes.
         docs[routing_index].value = original_routing;
+        let repaired_balancers = crate::balancer::reconcile_managed_balancers(
+            &mut docs[routing_index].value, balancing_mode
+        )?;
+        if repaired_balancers > 0 {
+            backup.event("BALANCER", &format!(
+                "Восстановлено служебных балансировщиков по шаблону (selector сохранён): {repaired_balancers}."
+            ))?;
+            info(&format!("Балансировщики приведены к шаблону: {repaired_balancers}."));
+        }
         let initial_validation = validate_all(&docs, &final_outbounds, &all_tags, &balancer);
         if initial_validation.is_ok() {
             let probe_documents: Vec<(String, Value)> = docs.iter()
@@ -239,6 +255,18 @@ fn prepare_configuration(
         )?;
         if filtered_selectors > 0 {
             backup.event("BLACKLIST", &format!("Исключено заблокированных тегов из селекторов xkeen-sub: {filtered_selectors}."))?;
+        }
+    }
+
+    if !advanced_mode {
+        let repaired_balancers = crate::balancer::reconcile_managed_balancers(
+            &mut docs[routing_index].value, balancing_mode
+        )?;
+        if repaired_balancers > 0 {
+            backup.event("BALANCER", &format!(
+                "Восстановлено служебных балансировщиков по шаблону (selector сохранён): {repaired_balancers}."
+            ))?;
+            info(&format!("Балансировщики приведены к шаблону: {repaired_balancers}."));
         }
     }
 

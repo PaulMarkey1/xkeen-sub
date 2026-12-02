@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(outbounds[1]["tag"], "loopback-out");
         assert_eq!(outbounds[2]["tag"], "loopback-out-rezerve");
         assert_eq!(outbounds[3], json!({"tag":"direct","protocol":"freedom"}));
-        assert_eq!(outbounds[4], json!({"tag":"block","protocol":"blackhole"}));
+        assert_eq!(outbounds[4], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
         assert!(changed.contains(&1));
         changed.clear();
         super::ensure_outbound_file(&mut configs, true, &mut changed).unwrap();
@@ -1115,7 +1115,7 @@ mod tests {
             {"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}},
             {"tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}},
             {"tag":"direct","protocol":"freedom"},
-            {"tag":"block","protocol":"blackhole"}
+            {"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}
         ]}));
         assert!(changed.contains(&0));
     }

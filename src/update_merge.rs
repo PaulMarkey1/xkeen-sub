@@ -113,41 +113,52 @@ pub(crate) fn rebuild_outbounds(
     Ok(result)
 }
 
-/// Ensures the final outbound list contains one outbound for each required service protocol.
-/// Existing service outbounds are preserved; missing ones are appended with collision-free tags.
+/// Ensures the exact service tags referenced by xkeen-sub routing templates.
 pub(crate) fn ensure_service_outbounds(outbounds: &mut Vec<Value>) -> AppResult<Vec<String>> {
-    let mut tags = HashSet::new();
-    for outbound in outbounds.iter() {
-        let tag = outbound.get("tag").and_then(Value::as_str)
-            .filter(|tag| !tag.is_empty())
-            .ok_or("Итоговый Outbound содержит пустой или отсутствующий Tag.")?;
-        tags.insert(tag.to_owned());
-    }
-
     let mut added = Vec::new();
-    for (protocol, base_tag) in [("freedom", "direct"), ("blackhole", "block")] {
-        if outbounds.iter().any(|outbound| {
-            outbound.get("protocol").and_then(Value::as_str) == Some(protocol)
-        }) {
-            continue;
-        }
-
-        let mut tag = base_tag.to_owned();
-        let mut suffix = 1u64;
-        while tags.contains(&tag) {
-            tag = format!("{base_tag}{suffix}");
-            suffix += 1;
-        }
-
-        let mut outbound = serde_json::Map::new();
-        outbound.insert("protocol".to_owned(), Value::String(protocol.to_owned()));
-        outbound.insert("tag".to_owned(), Value::String(tag.clone()));
-        outbounds.push(Value::Object(outbound));
-        tags.insert(tag.clone());
-        added.push(format!("{protocol}:{tag}"));
+    for (tag, protocol) in [("direct", "freedom"), ("block", "blackhole")] {
+        let matching = outbounds.iter().find(|item| {
+            item.get("tag").and_then(Value::as_str) == Some(tag)
+                && item.get("protocol").and_then(Value::as_str) == Some(protocol)
+                && (tag != "block" || item.get("settings") == Some(&serde_json::json!({"response":{"type":"http"}})))
+        }).cloned();
+        let already_valid = matching.is_some();
+        outbounds.retain(|item| item.get("tag").and_then(Value::as_str) != Some(tag));
+        let required = if tag == "block" && protocol == "blackhole" {
+            serde_json::json!({
+                "protocol": "blackhole",
+                "settings": { "response": { "type": "http" } },
+                "tag": "block"
+            })
+        } else {
+            serde_json::json!({"tag":tag,"protocol":protocol})
+        };
+        outbounds.push(matching.unwrap_or(required));
+        if !already_valid { added.push(format!("{protocol}:{tag}")); }
     }
-
+    collect_tags(outbounds)?;
     Ok(added)
+}
+
+pub(crate) fn ensure_loopback_outbounds(outbounds: &mut Vec<Value>, advanced: bool) -> AppResult<()> {
+    const TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
+    let primary = serde_json::json!({
+        "tag": TAGS[0], "protocol": "loopback",
+        "settings": { "inboundTag": "loopback-in" }
+    });
+    let reserve = serde_json::json!({
+        "tag": TAGS[1], "protocol": "loopback",
+        "settings": { "inboundTag": "loopback-in-rezerve" }
+    });
+    // These tags are owned by xkeen-sub. Rebuild them exactly so malformed or
+    // stale loopback settings cannot survive a mode switch.
+    outbounds.retain(|item| !item.get("tag").and_then(Value::as_str)
+        .map(|tag| TAGS.contains(&tag)).unwrap_or(false));
+    if advanced {
+        outbounds.push(primary);
+        outbounds.push(reserve);
+    }
+    Ok(())
 }
 
 pub(crate) fn load_archive() -> AppResult<ArchivePlan> {
@@ -239,31 +250,34 @@ mod tests {
         let added = super::ensure_service_outbounds(&mut outbounds).unwrap();
         assert_eq!(added, vec!["freedom:direct", "blackhole:block"]);
         assert_eq!(outbounds[1], json!({"protocol":"freedom","tag":"direct"}));
-        assert_eq!(outbounds[2], json!({"protocol":"blackhole","tag":"block"}));
+        assert_eq!(outbounds[2], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
     }
 
     #[test]
-    fn adds_suffix_when_service_tag_is_used_by_another_protocol() {
+    fn replaces_conflicting_reserved_tags_with_required_service_protocols() {
         let mut outbounds = vec![
             json!({"tag":"direct","protocol":"vless"}),
             json!({"tag":"block","protocol":"socks"}),
             json!({"tag":"direct1","protocol":"trojan"}),
         ];
         super::ensure_service_outbounds(&mut outbounds).unwrap();
-        assert_eq!(outbounds[3], json!({"protocol":"freedom","tag":"direct2"}));
-        assert_eq!(outbounds[4], json!({"protocol":"blackhole","tag":"block1"}));
+        assert_eq!(outbounds[1], json!({"protocol":"freedom","tag":"direct"}));
+        assert_eq!(outbounds[2], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
+        assert_eq!(outbounds[0]["tag"], "direct1");
     }
 
     #[test]
-    fn keeps_existing_service_protocols_even_with_custom_tags() {
+    fn adds_required_tags_even_when_service_protocols_have_custom_tags() {
         let mut outbounds = vec![
             json!({"tag":"my-direct","protocol":"freedom","settings":{"domainStrategy":"UseIPv4"}}),
             json!({"tag":"my-block","protocol":"blackhole"}),
         ];
         let added = super::ensure_service_outbounds(&mut outbounds).unwrap();
-        assert!(added.is_empty());
-        assert_eq!(outbounds.len(), 2);
-        assert_eq!(outbounds[0]["settings"]["domainStrategy"], "UseIPv4");
+        assert_eq!(added, vec!["freedom:direct", "blackhole:block"]);
+        assert_eq!(outbounds.len(), 4);
+        assert_eq!(outbounds[0]["tag"], "my-direct");
+        assert_eq!(outbounds[2], json!({"tag":"direct","protocol":"freedom"}));
+        assert_eq!(outbounds[3], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
     }
 
     #[test]
@@ -277,6 +291,32 @@ mod tests {
         assert_eq!(outbounds[1]["tag"], "second");
         assert_eq!(outbounds[2]["tag"], "direct");
         assert_eq!(outbounds[3]["tag"], "block");
+    }
+
+    #[test]
+    fn advanced_loopbacks_are_added_and_simple_removes_only_managed_tags() {
+        let mut outbounds = vec![json!({"tag":"node","protocol":"vless"})];
+        super::ensure_loopback_outbounds(&mut outbounds, true).unwrap();
+        assert_eq!(outbounds[1]["tag"], "loopback-out");
+        assert_eq!(outbounds[2]["tag"], "loopback-out-rezerve");
+        super::ensure_loopback_outbounds(&mut outbounds, false).unwrap();
+        assert_eq!(outbounds, vec![json!({"tag":"node","protocol":"vless"})]);
+    }
+
+    #[test]
+    fn malformed_managed_loopbacks_are_replaced_with_exact_templates() {
+        let mut outbounds = vec![
+            json!({"tag":"node","protocol":"vless"}),
+            json!({"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"wrong"}}),
+            json!({"tag":"loopback-out-rezerve","protocol":"freedom"}),
+        ];
+        super::ensure_loopback_outbounds(&mut outbounds, true).unwrap();
+        assert_eq!(outbounds[1], json!({
+            "tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}
+        }));
+        assert_eq!(outbounds[2], json!({
+            "tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}
+        }));
     }
 
     #[test]

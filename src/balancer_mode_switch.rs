@@ -122,9 +122,22 @@ pub(crate) fn switch_mode(target: BalancingMode) -> AppResult<()> {
 fn prepare_and_apply(docs: &mut Vec<ConfigDocument>, target: BalancingMode, backup: &mut BackupSession) -> AppResult<()> {
     let outbound_index = docs.iter().position(|doc| doc.file_name == OUTBOUND_FILE)
         .ok_or_else(|| format!("Не найден файл {OUTBOUND_FILE}."))?;
-    let mut outbounds = docs[outbound_index].value.get("outbounds")
-        .and_then(Value::as_array).cloned()
-        .ok_or("В рабочем Outbound отсутствует массив outbounds.")?;
+    const MANAGED_TAGS: [&str; 4] = ["loopback-out", "loopback-out-rezerve", "direct", "block"];
+    for (index, doc) in docs.iter_mut().enumerate() {
+        if index == outbound_index { continue; }
+        if let Some(outbounds) = doc.value.get_mut("outbounds").and_then(Value::as_array_mut) {
+            outbounds.retain(|item| !item.get("tag").and_then(Value::as_str)
+                .map(|tag| MANAGED_TAGS.contains(&tag)).unwrap_or(false));
+        }
+    }
+    let existing_outbounds = docs[outbound_index].value.get("outbounds")
+        .and_then(Value::as_array).cloned();
+    let mut outbounds = existing_outbounds.unwrap_or_default();
+    if docs[outbound_index].value.get("outbounds").and_then(Value::as_array).is_none() {
+        // Recover a broken 04_outbounds.json as a clean, valid Xray outbound file.
+        docs[outbound_index].value = json!({"outbounds": []});
+    }
+    crate::update_merge::ensure_loopback_outbounds(&mut outbounds, target == BalancingMode::Advanced)?;
     ensure_service_outbounds(&mut outbounds)?;
     let outbound_root = docs[outbound_index].value.as_object_mut()
         .ok_or("Корень Outbound должен быть JSON-объектом.")?;

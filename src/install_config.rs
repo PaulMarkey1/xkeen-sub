@@ -37,6 +37,7 @@ pub fn run_install_config_check() -> AppResult<()> {
     }
 
     let mut changed = HashSet::<usize>::new();
+    ensure_api_file(&mut configs, config_dir, &mut changed)?;
 
     for config in &configs {
         if let Some(routing_value) = config.document.get("routing") {
@@ -84,6 +85,7 @@ pub fn run_install_config_check() -> AppResult<()> {
 
     let mut no_persistent_backup = HashSet::<usize>::new();
     let mut advanced_owner: Option<usize> = None;
+    let mut preserve_loopback_outbounds = false;
 
     // If there are no balancers at all, ask which xkeen-sub template to install.
     let any_nonempty_balancers = configs.iter().any(|config| {
@@ -147,6 +149,9 @@ pub fn run_install_config_check() -> AppResult<()> {
                 advanced_owner = incomplete_advanced.first().copied();
                 success("Шаблон Advanced восстановлен, правила маршрутизации проверены.");
             } else {
+                // Do not remove loopbacks while the user keeps an incomplete
+                // Advanced template whose routing rules may still reference them.
+                preserve_loopback_outbounds = true;
                 info("Неполный шаблон Advanced оставлен без изменений.");
             }
         }
@@ -240,9 +245,12 @@ pub fn run_install_config_check() -> AppResult<()> {
         }
     }
 
-    if let Some(owner) = advanced_owner {
-        ensure_loopback_outbounds(&mut configs, owner, &mut changed)?;
-    }
+    ensure_outbound_file(
+        &mut configs,
+        config_dir,
+        advanced_owner.is_some() || preserve_loopback_outbounds,
+        &mut changed,
+    )?;
 
     // Check every top-level Observatory variant in every JSON/JSONC file.
     let mut observatory_locations = Vec::<(usize, String)>::new();
@@ -336,6 +344,54 @@ fn load_configs(config_dir: &Path) -> AppResult<Vec<ConfigFile>> {
         configs.push(ConfigFile { path, name, original, document });
     }
     Ok(configs)
+}
+
+/// Creates or replaces the dedicated 00_api config with the xkeen-sub API template.
+fn ensure_api_file(
+    configs: &mut Vec<ConfigFile>,
+    config_dir: &Path,
+    changed: &mut HashSet<usize>,
+) -> AppResult<()> {
+    let template = json!({
+        "api": {
+            "services": ["RoutingService", "StatsService"],
+            "tag": "api"
+        },
+        "inbounds": [
+            {
+                "protocol": "tunnel",
+                "listen": "127.0.0.1",
+                "port": 10085,
+                "settings": { "address": "127.0.0.1" },
+                "tag": "api"
+            },
+            {
+                "protocol": "http",
+                "listen": "127.0.0.1",
+                "port": 10808,
+                "tag": "probe"
+            }
+        ]
+    });
+
+    let existing = configs.iter().position(|config| {
+        Path::new(&config.name).file_stem().and_then(|stem| stem.to_str()) == Some("00_api")
+    });
+    if let Some(index) = existing {
+        if configs[index].document != template {
+            configs[index].document = template;
+            changed.insert(index);
+        }
+    } else {
+        configs.push(ConfigFile {
+            path: config_dir.join("00_api.json"),
+            name: "00_api.json".to_owned(),
+            original: String::new(),
+            document: template,
+        });
+        changed.insert(configs.len() - 1);
+    }
+    Ok(())
 }
 
 fn is_json_config(path: &Path) -> bool {
@@ -664,62 +720,90 @@ fn ensure_loopback_rules(rules: &mut Vec<Value>) -> bool {
     changed
 }
 
-/// Keeps the two managed loopback outbounds in 04_routing (when present),
-/// appending them after existing outbounds. Falls back to the routing owner
-/// on installations whose routing config has a different filename.
-fn ensure_loopback_outbounds(
-    configs: &mut [ConfigFile],
-    routing_owner: usize,
+/// Keeps xkeen-sub managed outbounds in 04_outbounds.json.
+/// If the file has no valid top-level "outbounds" array, it is rebuilt from
+/// scratch with only the required service and (in Advanced mode) loopback outbounds.
+fn ensure_outbound_file(
+    configs: &mut Vec<ConfigFile>,
+    config_dir: &Path,
+    advanced: bool,
     changed: &mut HashSet<usize>,
 ) -> AppResult<()> {
-    const MANAGED_TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
-    let destination = configs.iter()
-        .position(|config| config.name.starts_with("04_routing."))
-        .unwrap_or(routing_owner);
+    const MANAGED_TAGS: [&str; 4] = ["loopback-out", "loopback-out-rezerve", "direct", "block"];
+    const LOOPBACK_TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
 
-    let destination_before = configs[destination].document.get("outbounds").cloned();
+    let destination = if let Some(index) = configs.iter().position(|config| config.name == "04_outbounds.json") {
+        index
+    } else {
+        let path = config_dir.join("04_outbounds.json");
+        configs.push(ConfigFile {
+            path,
+            name: "04_outbounds.json".to_owned(),
+            original: String::new(),
+            document: json!({"outbounds": []}),
+        });
+        let index = configs.len() - 1;
+        changed.insert(index);
+        index
+    };
 
-    // These tags are reserved for xkeen-sub. Remove stale copies from any
-    // config first, preventing duplicate outbound tags in Xray's merged config.
     for (index, config) in configs.iter_mut().enumerate() {
-        let Some(outbounds) = config.document.get_mut("outbounds") else {
-            continue;
-        };
-        let array = outbounds.as_array_mut()
+        if index == destination { continue; }
+        let Some(value) = config.document.get_mut("outbounds") else { continue };
+        let array = value.as_array_mut()
             .ok_or_else(|| format!("Поле outbounds в {} должно быть массивом.", config.name))?;
         let before = array.len();
-        array.retain(|outbound| {
-            !outbound.get("tag").and_then(Value::as_str)
-                .map(|tag| MANAGED_TAGS.contains(&tag))
-                .unwrap_or(false)
-        });
-        if array.len() != before && index != destination {
-            changed.insert(index);
-        }
+        array.retain(|outbound| !outbound.get("tag").and_then(Value::as_str)
+            .map(|tag| MANAGED_TAGS.contains(&tag)).unwrap_or(false));
+        if array.len() != before { changed.insert(index); }
     }
 
-    let destination_name = configs[destination].name.clone();
-    let root = configs[destination].document.as_object_mut()
-        .ok_or_else(|| format!("Корень {} должен быть объектом.", destination_name))?;
-    let outbounds = root.entry("outbounds")
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| format!("Поле outbounds в {} должно быть массивом.", destination_name))?;
-
-    outbounds.push(json!({
-        "tag": "loopback-out",
-        "protocol": "loopback",
-        "settings": { "inboundTag": "loopback-in" }
-    }));
-    outbounds.push(json!({
-        "tag": "loopback-out-rezerve",
-        "protocol": "loopback",
-        "settings": { "inboundTag": "loopback-in-rezerve" }
-    }));
-    if destination_before != Some(Value::Array(outbounds.clone())) {
-        changed.insert(destination);
+    let before = configs[destination].document.clone();
+    let valid_outbounds = configs[destination].document.get("outbounds")
+        .and_then(Value::as_array).is_some();
+    if !valid_outbounds {
+        configs[destination].document = json!({"outbounds": []});
     }
+
+    let name = configs[destination].name.clone();
+    let outbounds = configs[destination].document["outbounds"].as_array_mut()
+        .ok_or_else(|| format!("Не удалось создать массив outbounds в {name}."))?;
+
+    outbounds.retain(|item| !item.get("tag").and_then(Value::as_str)
+        .map(|tag| LOOPBACK_TAGS.contains(&tag)).unwrap_or(false));
+    if advanced {
+        outbounds.push(json!({
+            "tag": "loopback-out",
+            "protocol": "loopback",
+            "settings": { "inboundTag": "loopback-in" }
+        }));
+        outbounds.push(json!({
+            "tag": "loopback-out-rezerve",
+            "protocol": "loopback",
+            "settings": { "inboundTag": "loopback-in-rezerve" }
+        }));
+    }
+    ensure_required_outbound(outbounds, "direct", "freedom");
+    ensure_required_outbound(outbounds, "block", "blackhole");
+    if before != configs[destination].document { changed.insert(destination); }
     Ok(())
+}
+
+fn ensure_required_outbound(outbounds: &mut Vec<Value>, tag: &str, protocol: &str) {
+    let existing = outbounds.iter().find(|item| item.get("tag").and_then(Value::as_str) == Some(tag)
+        && item.get("protocol").and_then(Value::as_str) == Some(protocol)
+        && (tag != "block" || item.get("settings") == Some(&json!({"response":{"type":"http"}})))).cloned();
+    outbounds.retain(|item| item.get("tag").and_then(Value::as_str) != Some(tag));
+    let required = if tag == "block" && protocol == "blackhole" {
+        json!({
+            "protocol": "blackhole",
+            "settings": { "response": { "type": "http" } },
+            "tag": "block"
+        })
+    } else {
+        json!({"tag":tag,"protocol":protocol})
+    };
+    outbounds.push(existing.unwrap_or(required));
 }
 
 fn observatory_template() -> Value {
@@ -841,6 +925,42 @@ mod tests {
 
     fn inspect(value: serde_json::Value) -> super::ProgramBalancerState {
         super::inspect_program_balancers(value.as_array().expect("balancers must be an array"))
+    }
+
+    #[test]
+    fn creates_missing_00_api_with_the_required_template() {
+        let dir = std::path::Path::new("/tmp/xkeen-sub-test");
+        let mut configs = Vec::new();
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_api_file(&mut configs, dir, &mut changed).unwrap();
+        assert_eq!(configs[0].name, "00_api.json");
+        assert_eq!(configs[0].document, json!({
+            "api": {"services":["RoutingService","StatsService"],"tag":"api"},
+            "inbounds": [
+                {"protocol":"tunnel","listen":"127.0.0.1","port":10085,
+                 "settings":{"address":"127.0.0.1"},"tag":"api"},
+                {"protocol":"http","listen":"127.0.0.1","port":10808,"tag":"probe"}
+            ]
+        }));
+        assert!(changed.contains(&0));
+    }
+
+    #[test]
+    fn replaces_existing_00_api_configuration_with_the_required_template() {
+        let dir = std::path::Path::new("/tmp/xkeen-sub-test");
+        let mut configs = vec![super::ConfigFile {
+            path: dir.join("00_api.json"),
+            name: "00_api.json".to_owned(),
+            original: "{}".to_owned(),
+            document: json!({"api":{"services":["OldService"]},"inbounds":[],"custom":true}),
+        }];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_api_file(&mut configs, dir, &mut changed).unwrap();
+        assert_eq!(configs[0].document["api"]["services"], json!(["RoutingService","StatsService"]));
+        assert_eq!(configs[0].document["inbounds"][0]["protocol"], "tunnel");
+        assert_eq!(configs[0].document["inbounds"][1]["tag"], "probe");
+        assert!(configs[0].document.get("custom").is_none());
+        assert!(changed.contains(&0));
     }
 
     #[test]
@@ -1006,7 +1126,7 @@ mod tests {
                 "outbounds": [
                     {"tag":"proxy-a","protocol":"vless"},
                     {"tag":"direct","protocol":"freedom"},
-                    {"tag":"block","protocol":"blackhole"}
+                    {"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}
                 ],
                 "routing": {
                     "balancers": [],
@@ -1038,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn advanced_loopback_outbounds_are_appended_to_04_routing_and_are_idempotent() {
+    fn advanced_managed_outbounds_are_appended_to_04_outbounds_and_are_idempotent() {
         let mut configs = vec![
             super::ConfigFile {
                 path: std::path::PathBuf::from("05_routing.json"),
@@ -1047,60 +1167,74 @@ mod tests {
                 document: json!({"routing":{"rules":[]}}),
             },
             super::ConfigFile {
-                path: std::path::PathBuf::from("04_routing.json"),
-                name: "04_routing.json".to_owned(),
+                path: std::path::PathBuf::from("04_outbounds.json"),
+                name: "04_outbounds.json".to_owned(),
                 original: String::new(),
                 document: json!({"outbounds":[{"tag":"existing","protocol":"vless"}]}),
             }
         ];
         let mut changed = std::collections::HashSet::new();
-        super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
-
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), true, &mut changed).unwrap();
         let outbounds = configs[1].document["outbounds"].as_array().unwrap();
-        assert_eq!(outbounds.len(), 3);
-        assert_eq!(outbounds[1], json!({
-            "tag":"loopback-out",
-            "protocol":"loopback",
-            "settings":{"inboundTag":"loopback-in"}
-        }));
-        assert_eq!(outbounds[2], json!({
-            "tag":"loopback-out-rezerve",
-            "protocol":"loopback",
-            "settings":{"inboundTag":"loopback-in-rezerve"}
-        }));
+        assert_eq!(outbounds.len(), 5);
+        assert_eq!(outbounds[1]["tag"], "loopback-out");
+        assert_eq!(outbounds[2]["tag"], "loopback-out-rezerve");
+        assert_eq!(outbounds[3], json!({"tag":"direct","protocol":"freedom"}));
+        assert_eq!(outbounds[4], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
         assert!(changed.contains(&1));
-
         changed.clear();
-        super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
-        assert_eq!(configs[1].document["outbounds"].as_array().unwrap().len(), 3);
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), true, &mut changed).unwrap();
+        assert_eq!(configs[1].document["outbounds"].as_array().unwrap().len(), 5);
         assert!(changed.is_empty(), "a second installer run must be a no-op");
     }
 
     #[test]
-    fn advanced_loopback_outbounds_are_moved_from_other_files_without_duplicates() {
+    fn missing_outbounds_array_rebuilds_the_entire_04_file() {
+        let mut configs = vec![super::ConfigFile {
+            path: std::path::PathBuf::from("04_outbounds.json"),
+            name: "04_outbounds.json".to_owned(),
+            original: String::new(),
+            document: json!({"legacy":{"must":"be removed"},"tag":"outbounds"}),
+        }];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), true, &mut changed).unwrap();
+        assert_eq!(configs[0].document, json!({"outbounds":[
+            {"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}},
+            {"tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}},
+            {"tag":"direct","protocol":"freedom"},
+            {"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}
+        ]}));
+        assert!(changed.contains(&0));
+    }
+
+    #[test]
+    fn loopbacks_are_removed_from_other_files_and_simple_mode_keeps_only_services() {
         let mut configs = vec![
-            super::ConfigFile {
-                path: std::path::PathBuf::from("04_routing.json"),
-                name: "04_routing.json".to_owned(),
-                original: String::new(),
-                document: json!({"routing":{"rules":[]},"outbounds":[]}),
-            },
             super::ConfigFile {
                 path: std::path::PathBuf::from("04_outbounds.json"),
                 name: "04_outbounds.json".to_owned(),
                 original: String::new(),
                 document: json!({"outbounds":[
-                    {"tag":"loopback-out","protocol":"loopback","settings":{"inboundTag":"loopback-in"}},
-                    {"tag":"loopback-out-rezerve","protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}}
+                    {"tag":"loopback-out","protocol":"loopback"},
+                    {"tag":"loopback-out-rezerve","protocol":"loopback"},
+                    {"tag":"node","protocol":"vless"}
                 ]}),
+            },
+            super::ConfigFile {
+                path: std::path::PathBuf::from("05_routing.json"),
+                name: "05_routing.json".to_owned(),
+                original: String::new(),
+                document: json!({"outbounds":[{"tag":"loopback-out","protocol":"loopback"}],"routing":{}}),
             }
         ];
         let mut changed = std::collections::HashSet::new();
-        super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
-
-        assert_eq!(configs[0].document["outbounds"].as_array().unwrap().len(), 2);
+        super::ensure_outbound_file(&mut configs, std::path::Path::new("/tmp/xkeen-sub-test"), false, &mut changed).unwrap();
+        let outbounds = configs[0].document["outbounds"].as_array().unwrap();
+        assert_eq!(outbounds.len(), 3);
+        assert_eq!(outbounds[0]["tag"], "node");
+        assert_eq!(outbounds[1]["tag"], "direct");
+        assert_eq!(outbounds[2]["tag"], "block");
         assert!(configs[1].document["outbounds"].as_array().unwrap().is_empty());
-        assert!(changed.contains(&0));
         assert!(changed.contains(&1));
     }
 

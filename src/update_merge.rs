@@ -146,7 +146,6 @@ pub(crate) fn ensure_loopback_outbounds(outbounds: &mut Vec<Value>, advanced: bo
             "tag":TAGS[1],"protocol":"loopback","settings":{"inboundTag":"loopback-in-rezerve"}
         })));
     }
-    collect_tags(outbounds)?;
     Ok(())
 }
 

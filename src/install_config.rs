@@ -693,7 +693,7 @@ fn ensure_loopback_outbounds(
                 .map(|tag| MANAGED_TAGS.contains(&tag))
                 .unwrap_or(false)
         });
-        if array.len() != before {
+        if array.len() != before && index != destination {
             changed.insert(index);
         }
     }

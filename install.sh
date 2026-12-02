@@ -1,6 +1,34 @@
 #!/bin/sh
 set -eu
 
+# Keep the installer presentation self-contained: no extra packages or shell features.
+if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
+    printf '\033[2J\033[H'
+    C_CYAN='\033[1;96m'
+    C_BLUE='\033[1;34m'
+    C_WHITE='\033[1;97m'
+    C_DIM='\033[2;37m'
+    C_RESET='\033[0m'
+else
+    C_CYAN=''
+    C_BLUE=''
+    C_WHITE=''
+    C_DIM=''
+    C_RESET=''
+fi
+
+printf '%b\n' "${C_BLUE}━━━━━━━╮"
+printf '%b\n' "${C_CYAN}       ╰━━╮"
+printf '%b\n' "  ${C_WHITE}╭──────────────────────────╮"
+printf '%b\n' "  ${C_WHITE}│      XKEEN-SUB          │"
+printf '%b\n' "  ${C_CYAN}╰──────────────────────────╯"
+printf '%b\n' "${C_BLUE}╭━━╯"
+printf '%b\n' "${C_CYAN}╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+printf '%b\n' "  ${C_WHITE}УПРАВЛЕНИЕ ПОДПИСКАМИ XRAY"
+printf '%b\n' "  ${C_CYAN}УСТАНОВКА"
+printf '%b\n' "${C_DIM}  ───────────────────────────${C_RESET}"
+printf '\n'
+
 REPO="PaulMarkey1/xkeen-sub"
 BIN_NAME="xkeen-sub"
 DEST="/opt/sbin/${BIN_NAME}"

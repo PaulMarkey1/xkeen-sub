@@ -123,7 +123,16 @@ pub(crate) fn ensure_service_outbounds(outbounds: &mut Vec<Value>) -> AppResult<
         }).cloned();
         let already_valid = matching.is_some();
         outbounds.retain(|item| item.get("tag").and_then(Value::as_str) != Some(tag));
-        outbounds.push(matching.unwrap_or_else(|| serde_json::json!({"tag":tag,"protocol":protocol})));
+        let required = if tag == "block" && protocol == "blackhole" {
+            serde_json::json!({
+                "protocol": "blackhole",
+                "settings": { "response": { "type": "http" } },
+                "tag": "block"
+            })
+        } else {
+            serde_json::json!({"tag":tag,"protocol":protocol})
+        };
+        outbounds.push(matching.unwrap_or(required));
         if !already_valid { added.push(format!("{protocol}:{tag}")); }
     }
     collect_tags(outbounds)?;
@@ -238,7 +247,7 @@ mod tests {
         let added = super::ensure_service_outbounds(&mut outbounds).unwrap();
         assert_eq!(added, vec!["freedom:direct", "blackhole:block"]);
         assert_eq!(outbounds[1], json!({"protocol":"freedom","tag":"direct"}));
-        assert_eq!(outbounds[2], json!({"protocol":"blackhole","tag":"block"}));
+        assert_eq!(outbounds[2], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
     }
 
     #[test]
@@ -265,7 +274,7 @@ mod tests {
         assert_eq!(outbounds.len(), 4);
         assert_eq!(outbounds[0]["tag"], "my-direct");
         assert_eq!(outbounds[2], json!({"tag":"direct","protocol":"freedom"}));
-        assert_eq!(outbounds[3], json!({"tag":"block","protocol":"blackhole"}));
+        assert_eq!(outbounds[3], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
     }
 
     #[test]

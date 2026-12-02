@@ -84,6 +84,7 @@ pub fn run_install_config_check() -> AppResult<()> {
 
     let mut no_persistent_backup = HashSet::<usize>::new();
     let mut advanced_owner: Option<usize> = None;
+    let mut preserve_loopback_outbounds = false;
 
     // If there are no balancers at all, ask which xkeen-sub template to install.
     let any_nonempty_balancers = configs.iter().any(|config| {
@@ -147,6 +148,9 @@ pub fn run_install_config_check() -> AppResult<()> {
                 advanced_owner = incomplete_advanced.first().copied();
                 success("Шаблон Advanced восстановлен, правила маршрутизации проверены.");
             } else {
+                // Do not remove loopbacks while the user keeps an incomplete
+                // Advanced template whose routing rules may still reference them.
+                preserve_loopback_outbounds = true;
                 info("Неполный шаблон Advanced оставлен без изменений.");
             }
         }
@@ -240,7 +244,11 @@ pub fn run_install_config_check() -> AppResult<()> {
         }
     }
 
-    ensure_outbound_file(&mut configs, advanced_owner.is_some(), &mut changed)?;
+    ensure_outbound_file(
+        &mut configs,
+        advanced_owner.is_some() || preserve_loopback_outbounds,
+        &mut changed,
+    )?;
 
     // Check every top-level Observatory variant in every JSON/JSONC file.
     let mut observatory_locations = Vec::<(usize, String)>::new();

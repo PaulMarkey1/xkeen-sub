@@ -677,6 +677,8 @@ fn ensure_loopback_outbounds(
         .position(|config| config.name.starts_with("04_routing."))
         .unwrap_or(routing_owner);
 
+    let destination_before = configs[destination].document.get("outbounds").cloned();
+
     // These tags are reserved for xkeen-sub. Remove stale copies from any
     // config first, preventing duplicate outbound tags in Xray's merged config.
     for (index, config) in configs.iter_mut().enumerate() {
@@ -714,7 +716,9 @@ fn ensure_loopback_outbounds(
         "protocol": "loopback",
         "settings": { "inboundTag": "loopback-in-rezerve" }
     }));
-    changed.insert(destination);
+    if destination_before != Some(Value::Array(outbounds.clone())) {
+        changed.insert(destination);
+    }
     Ok(())
 }
 
@@ -1066,8 +1070,10 @@ mod tests {
         }));
         assert!(changed.contains(&1));
 
+        changed.clear();
         super::ensure_loopback_outbounds(&mut configs, 0, &mut changed).unwrap();
         assert_eq!(configs[1].document["outbounds"].as_array().unwrap().len(), 3);
+        assert!(changed.is_empty(), "a second installer run must be a no-op");
     }
 
     #[test]

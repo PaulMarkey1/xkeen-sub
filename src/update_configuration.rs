@@ -27,7 +27,7 @@ pub(crate) fn is_advanced_mode() -> AppResult<bool> {
         .find(|doc| doc.file_name == ROUTING_FILE)
         .or_else(|| docs.iter().find(|doc| doc.value.get("routing").is_some()))
         .ok_or("Не найдена конфигурация routing.")?;
-    Ok(crate::balancer::detect_balancing_mode(&routing.value)
+    Ok(crate::balancer::detect_managed_balancing_mode(&routing.value)
         == crate::balancer::BalancingMode::Advanced)
 }
 
@@ -152,7 +152,7 @@ fn prepare_configuration(
         .insert("outbounds".to_owned(), Value::Array(final_outbounds.clone()));
     docs[outbound_index].value = outbound_doc;
 
-    let balancing_mode = crate::balancer::detect_balancing_mode(&docs[routing_index].value);
+    let balancing_mode = crate::balancer::detect_managed_balancing_mode(&docs[routing_index].value);
     match balancing_mode {
         crate::balancer::BalancingMode::NotConfigured => {
             info("Режим балансировки: не настроен. Будет создан простой балансировщик xkeen-sub.");
@@ -240,6 +240,16 @@ fn prepare_configuration(
         if filtered_selectors > 0 {
             backup.event("BLACKLIST", &format!("Исключено заблокированных тегов из селекторов xkeen-sub: {filtered_selectors}."))?;
         }
+    }
+
+    let repaired_balancers = crate::balancer::reconcile_managed_balancers(
+        &mut docs[routing_index].value, balancing_mode
+    )?;
+    if repaired_balancers > 0 {
+        backup.event("BALANCER", &format!(
+            "Восстановлено служебных балансировщиков по шаблону (selector сохранён): {repaired_balancers}."
+        ))?;
+        info(&format!("Балансировщики приведены к шаблону: {repaired_balancers}."));
     }
 
     if !advanced_mode || advanced_selectors_applied {

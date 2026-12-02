@@ -670,7 +670,7 @@ fn ensure_outbound_file(
     advanced: bool,
     changed: &mut HashSet<usize>,
 ) -> AppResult<()> {
-    const LOOPBACK_TAGS: [&str; 2] = ["loopback-out", "loopback-out-rezerve"];
+    const MANAGED_TAGS: [&str; 4] = ["loopback-out", "loopback-out-rezerve", "direct", "block"];
 
     let destination = if let Some(index) = configs.iter().position(|config| config.name == "04_outbounds.json") {
         index
@@ -694,7 +694,7 @@ fn ensure_outbound_file(
             .ok_or_else(|| format!("Поле outbounds в {} должно быть массивом.", config.name))?;
         let before = array.len();
         array.retain(|outbound| !outbound.get("tag").and_then(Value::as_str)
-            .map(|tag| LOOPBACK_TAGS.contains(&tag)).unwrap_or(false));
+            .map(|tag| MANAGED_TAGS.contains(&tag)).unwrap_or(false));
         if array.len() != before { changed.insert(index); }
     }
 

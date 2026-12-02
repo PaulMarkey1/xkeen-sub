@@ -181,6 +181,13 @@ fn prepare_configuration(
     }
 
 
+    if matches!(
+        balancing_mode,
+        crate::balancer::BalancingMode::IncompleteAdvanced | crate::balancer::BalancingMode::Ambiguous
+    ) {
+        return Err("Обнаружена неполная или неоднозначная структура служебных балансировщиков. Автоматическое обновление остановлено: восстановите комплект тегов xkeen-sub вручную.".into());
+    }
+
     let original_routing = docs[routing_index].value.clone();
     let balancer = prepare_balancers(
         &mut docs[routing_index].value, &working, &tags, &api_tags

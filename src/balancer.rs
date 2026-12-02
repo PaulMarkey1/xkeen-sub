@@ -64,6 +64,99 @@ pub fn detect_balancing_mode(document: &Value) -> BalancingMode {
         _ => BalancingMode::Ambiguous,
     }
 }
+
+/// Detects the xkeen-sub managed mode independently of additional user balancers.
+/// User-defined balancers are deliberately ignored; duplicate or incomplete
+/// managed tag sets remain unsafe to repair automatically.
+pub(crate) fn detect_managed_balancing_mode(document: &Value) -> BalancingMode {
+    let Some(balancers) = document.get("routing")
+        .and_then(|routing| routing.get("balancers"))
+        .and_then(Value::as_array) else {
+        return BalancingMode::NotConfigured;
+    };
+    let managed_tags = [PROGRAM_BALANCER_TAG, RESERVE_BALANCER_TAG, REST_BALANCER_TAG];
+    let mut found = HashSet::new();
+    let mut duplicate = false;
+    for balancer in balancers {
+        if let Some(tag) = balancer.get("tag").and_then(Value::as_str) {
+            if managed_tags.contains(&tag) && !found.insert(tag) {
+                duplicate = true;
+            }
+        }
+    }
+    if duplicate { return BalancingMode::Ambiguous; }
+    if !found.contains(PROGRAM_BALANCER_TAG) {
+        return if found.is_empty() { BalancingMode::NotConfigured } else { BalancingMode::Ambiguous };
+    }
+    match found.len() {
+        1 => BalancingMode::Simple,
+        3 => BalancingMode::Advanced,
+        2 => BalancingMode::IncompleteAdvanced,
+        _ => BalancingMode::Ambiguous,
+    }
+}
+
+/// Replaces only xkeen-sub-managed balancer objects with their canonical
+/// template, carrying their current runtime selectors across the replacement.
+pub(crate) fn reconcile_managed_balancers(document: &mut Value, mode: BalancingMode) -> AppResult<usize> {
+    let templates: Vec<Value> = match mode {
+        BalancingMode::Simple => vec![serde_json::json!({
+            "tag": PROGRAM_BALANCER_TAG,
+            "selector": [],
+            "fallbackTag": "direct",
+            "strategy": { "type": "leastPing" }
+        })],
+        BalancingMode::Advanced => vec![
+            serde_json::json!({
+                "tag": PROGRAM_BALANCER_TAG,
+                "selector": [],
+                "fallbackTag": "loopback-out",
+                "strategy": { "type": "leastPing" }
+            }),
+            serde_json::json!({
+                "tag": RESERVE_BALANCER_TAG,
+                "selector": [],
+                "fallbackTag": "loopback-out-rezerve",
+                "strategy": { "type": "leastPing" }
+            }),
+            serde_json::json!({
+                "tag": REST_BALANCER_TAG,
+                "selector": [],
+                "fallbackTag": "direct",
+                "strategy": { "type": "leastPing" }
+            }),
+        ],
+        _ => return Ok(0),
+    };
+    let balancers = document.get_mut("routing")
+        .and_then(Value::as_object_mut)
+        .and_then(|routing| routing.get_mut("balancers"))
+        .and_then(Value::as_array_mut)
+        .ok_or("Не найден массив routing.balancers для проверки шаблона.")?;
+
+    let mut changed = 0;
+    for template in templates {
+        let tag = template["tag"].as_str().expect("template tag");
+        let matches: Vec<usize> = balancers.iter().enumerate()
+            .filter_map(|(index, item)| (item.get("tag").and_then(Value::as_str) == Some(tag)).then_some(index))
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!("Ожидался ровно один служебный балансировщик {tag}, найдено: {}. Конфигурация не изменена.", matches.len()).into());
+        }
+        let index = matches[0];
+        let current = &balancers[index];
+        let selector = current.get("selector").and_then(Value::as_array)
+            .cloned().ok_or_else(|| format!("У служебного балансировщика {tag} поле selector отсутствует или не является массивом."))?;
+        let mut expected = template;
+        expected["selector"] = Value::Array(selector);
+        if *current != expected {
+            balancers[index] = expected;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 const PROTECTED_PROTOCOLS: [&str; 4] = ["freedom", "blackhole", "dns", "loopback"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,6 +533,51 @@ mod tests {
 
     fn tags() -> Vec<String> {
         vec!["sub1--node".to_owned(), "custom".to_owned()]
+    }
+
+
+    #[test]
+    fn managed_mode_ignores_user_balancers() {
+        use super::{detect_managed_balancing_mode as detect, BalancingMode};
+        assert_eq!(detect(&json!({"routing":{"balancers":[
+            {"tag":"xkeen-sub-balancer"},{"tag":"xkeen-sub-balancer-rezerve"},
+            {"tag":"xkeen-sub-rest"},{"tag":"user-balancer"}
+        ]}})), BalancingMode::Advanced);
+        assert_eq!(detect(&json!({"routing":{"balancers":[
+            {"tag":"xkeen-sub-balancer"},{"tag":"user-balancer"}
+        ]}})), BalancingMode::Simple);
+    }
+
+    #[test]
+    fn reconciliation_repairs_all_advanced_managed_objects_and_preserves_selectors_and_users() {
+        let mut config = json!({"routing":{"balancers":[
+            {"tag":"xkeen-sub-balancer","selector":["main"],"fallbackTag":"direct","strategy":{"type":"leastPing"},"extra":true},
+            {"tag":"xkeen-sub-balancer-rezerve","selector":["reserve"],"fallbackTag":"wrong","strategy":{"type":"random"}},
+            {"tag":"xkeen-sub-rest","selector":["rest"],"fallbackTag":"direct","strategy":{"type":"leastPing"}},
+            {"tag":"user-balancer","selector":["user"],"fallbackTag":"user-fallback","custom":7}
+        ]}});
+        let user_before = config["routing"]["balancers"][3].clone();
+        assert_eq!(super::reconcile_managed_balancers(&mut config, super::BalancingMode::Advanced).unwrap(), 2);
+        let items = config["routing"]["balancers"].as_array().unwrap();
+        assert_eq!(items[0], json!({"tag":"xkeen-sub-balancer","selector":["main"],"fallbackTag":"loopback-out","strategy":{"type":"leastPing"}}));
+        assert_eq!(items[1], json!({"tag":"xkeen-sub-balancer-rezerve","selector":["reserve"],"fallbackTag":"loopback-out-rezerve","strategy":{"type":"leastPing"}}));
+        assert_eq!(items[2]["selector"], json!(["rest"]));
+        assert_eq!(items[3], user_before);
+    }
+
+    #[test]
+    fn reconciliation_refuses_missing_or_duplicate_managed_balancers() {
+        let mut missing = json!({"routing":{"balancers":[
+            {"tag":"xkeen-sub-balancer","selector":["main"]}
+        ]}});
+        assert!(super::reconcile_managed_balancers(&mut missing, super::BalancingMode::Advanced).is_err());
+        let mut duplicate = json!({"routing":{"balancers":[
+            {"tag":"xkeen-sub-balancer","selector":["main"]},
+            {"tag":"xkeen-sub-balancer","selector":["other"]},
+            {"tag":"xkeen-sub-balancer-rezerve","selector":["reserve"]},
+            {"tag":"xkeen-sub-rest","selector":["rest"]}
+        ]}});
+        assert!(super::reconcile_managed_balancers(&mut duplicate, super::BalancingMode::Advanced).is_err());
     }
 
     #[test]

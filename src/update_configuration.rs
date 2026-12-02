@@ -196,6 +196,15 @@ fn prepare_configuration(
         // Keep the three existing selectors intact until the helper Xray has
         // returned enough information to choose the new main/reserve nodes.
         docs[routing_index].value = original_routing;
+        let repaired_balancers = crate::balancer::reconcile_managed_balancers(
+            &mut docs[routing_index].value, balancing_mode
+        )?;
+        if repaired_balancers > 0 {
+            backup.event("BALANCER", &format!(
+                "Восстановлено служебных балансировщиков по шаблону (selector сохранён): {repaired_balancers}."
+            ))?;
+            info(&format!("Балансировщики приведены к шаблону: {repaired_balancers}."));
+        }
         let initial_validation = validate_all(&docs, &final_outbounds, &all_tags, &balancer);
         if initial_validation.is_ok() {
             let probe_documents: Vec<(String, Value)> = docs.iter()
@@ -242,14 +251,16 @@ fn prepare_configuration(
         }
     }
 
-    let repaired_balancers = crate::balancer::reconcile_managed_balancers(
-        &mut docs[routing_index].value, balancing_mode
-    )?;
-    if repaired_balancers > 0 {
-        backup.event("BALANCER", &format!(
-            "Восстановлено служебных балансировщиков по шаблону (selector сохранён): {repaired_balancers}."
-        ))?;
-        info(&format!("Балансировщики приведены к шаблону: {repaired_balancers}."));
+    if !advanced_mode {
+        let repaired_balancers = crate::balancer::reconcile_managed_balancers(
+            &mut docs[routing_index].value, balancing_mode
+        )?;
+        if repaired_balancers > 0 {
+            backup.event("BALANCER", &format!(
+                "Восстановлено служебных балансировщиков по шаблону (selector сохранён): {repaired_balancers}."
+            ))?;
+            info(&format!("Балансировщики приведены к шаблону: {repaired_balancers}."));
+        }
     }
 
     if !advanced_mode || advanced_selectors_applied {

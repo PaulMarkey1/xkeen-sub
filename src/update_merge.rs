@@ -260,7 +260,7 @@ mod tests {
         ];
         super::ensure_service_outbounds(&mut outbounds).unwrap();
         assert_eq!(outbounds[1], json!({"protocol":"freedom","tag":"direct"}));
-        assert_eq!(outbounds[2], json!({"protocol":"blackhole","tag":"block"}));
+        assert_eq!(outbounds[2], json!({"protocol":"blackhole","settings":{"response":{"type":"http"}},"tag":"block"}));
         assert_eq!(outbounds[0]["tag"], "direct1");
     }
 

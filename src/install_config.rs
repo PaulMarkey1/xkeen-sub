@@ -376,12 +376,11 @@ fn ensure_api_file(
     let existing = configs.iter().position(|config| {
         Path::new(&config.name).file_stem().and_then(|stem| stem.to_str()) == Some("00_api")
     });
-    let index = if let Some(index) = existing {
+    if let Some(index) = existing {
         if configs[index].document != template {
             configs[index].document = template;
             changed.insert(index);
         }
-        index
     } else {
         configs.push(ConfigFile {
             path: config_dir.join("00_api.json"),
@@ -389,11 +388,8 @@ fn ensure_api_file(
             original: String::new(),
             document: template,
         });
-        let index = configs.len() - 1;
-        changed.insert(index);
-        index
-    };
-    let _ = index;
+        changed.insert(configs.len() - 1);
+    }
     Ok(())
 }
 

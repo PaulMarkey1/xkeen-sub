@@ -302,9 +302,28 @@ fn apply_change(store: &SubscriptionStore, blacklist: BlacklistStore) -> AppResu
 
 #[cfg(test)]
 mod tests {
-    use super::{BlacklistEntry,BlacklistStore};
+    use super::{parse_selection, BlacklistEntry, BlacklistStore};
     use crate::subscriptions::Subscription;
     use serde_json::json;
+    #[test]
+    fn parses_multiple_comma_separated_selection_indices() {
+        assert_eq!(parse_selection("1, 3,5", 5), Ok(vec![0, 2, 4]));
+    }
+
+    #[test]
+    fn ignores_duplicate_selection_indices() {
+        assert_eq!(parse_selection("2,2, 1", 3), Ok(vec![1, 0]));
+    }
+
+    #[test]
+    fn rejects_empty_invalid_zero_and_out_of_range_indices() {
+        assert!(parse_selection("", 3).is_err());
+        assert!(parse_selection("1,,2", 3).is_err());
+        assert!(parse_selection("1,x", 3).is_err());
+        assert!(parse_selection("0", 3).is_err());
+        assert!(parse_selection("4", 3).is_err());
+    }
+
     #[test]
     fn blacklist_survives_subscription_rename() {
         let store=BlacklistStore{entries:vec![BlacklistEntry{subscription_id:"sub1".into(),tag:"node".into()}]};

@@ -97,6 +97,25 @@ impl BlacklistStore {
     }
 }
 
+
+fn parse_selection(input: &str, item_count: usize) -> Result<Vec<usize>, ()> {
+    let mut indices = Vec::new();
+    for part in input.split(',') {
+        let number = part.trim().parse::<usize>().map_err(|_| ())?;
+        if number == 0 || number > item_count {
+            return Err(());
+        }
+        let index = number - 1;
+        if !indices.contains(&index) {
+            indices.push(index);
+        }
+    }
+    if indices.is_empty() {
+        return Err(());
+    }
+    Ok(indices)
+}
+
 pub(crate) fn run_for_subscription(store: &SubscriptionStore, index: usize) -> AppResult<()> {
     let sub = store.subscriptions.get(index).ok_or("Подписка не найдена.")?;
     let path = baseline_path(sub)?;
@@ -115,24 +134,56 @@ pub(crate) fn run_for_subscription(store: &SubscriptionStore, index: usize) -> A
             menu_item(&(i+1).to_string(), &format!("{tag} {status}"));
         }
         menu_item("0", "Назад");
-        let choice = read_input("Выберите подключение: ")?;
+        let choice = read_input("Выберите подключение (номера через запятую, 0 — назад): ")?;
         if choice == "0" { return Ok(()); }
-        let i = match choice.parse::<usize>() { Ok(n) if n>0 && n<=parsed.outbounds.len()=>n-1, _=>{error("Некорректный номер.");continue;} };
-        let tag = parsed.outbounds[i]["tag"].as_str().ok_or("Подключение без Tag.")?.to_owned();
-        if !blacklist.is_blocked(&sub.id, &tag) && store.subscriptions.len() == 1 {
-            let available = parsed.outbounds.iter().filter(|outbound| {
-                outbound.get("tag").and_then(Value::as_str)
-                    .map(|raw_tag| !blacklist.is_blocked(&sub.id, raw_tag))
-                    .unwrap_or(false)
+        let indices = match parse_selection(&choice, parsed.outbounds.len()) {
+            Ok(indices) => indices,
+            Err(()) => {
+                error("Некорректный список. Укажите номера подключений через запятую, например: 1,3,5.");
+                continue;
+            }
+        };
+
+        let selected_tags: HashSet<String> = indices.iter()
+            .filter_map(|&i| parsed.outbounds[i].get("tag").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+
+        // Validate the resulting state before changing anything. This also handles
+        // mixed selections containing both block and unblock operations.
+        if store.subscriptions.len() == 1 {
+            let available_after_change = parsed.outbounds.iter().filter(|outbound| {
+                outbound.get("tag").and_then(Value::as_str).map(|tag| {
+                    let currently_blocked = blacklist.is_blocked(&sub.id, tag);
+                    let will_be_blocked = if selected_tags.contains(tag) {
+                        !currently_blocked
+                    } else {
+                        currently_blocked
+                    };
+                    !will_be_blocked
+                }).unwrap_or(false)
             }).count();
-            if available <= 1 {
-                error("Нельзя заблокировать последнее подключение единственной подписки. Хотя бы одно подключение должно оставаться доступным.");
+
+            if available_after_change == 0 {
+                error("Нельзя заблокировать все подключения единственной подписки. Хотя бы одно подключение должно оставаться доступным.");
                 continue;
             }
         }
-        let blocked = blacklist.toggle(&sub.id,&tag);
+
+        let mut blocked_count = 0;
+        let mut unblocked_count = 0;
+        for tag in &selected_tags {
+            if blacklist.toggle(&sub.id, tag) {
+                blocked_count += 1;
+            } else {
+                unblocked_count += 1;
+            }
+        }
+
         apply_change(store, blacklist.clone())?;
-        success(if blocked {"Подключение добавлено в чёрный список."} else {"Блокировка снята."});
+        success(&format!(
+            "Готово: заблокировано {blocked_count}, разблокировано {unblocked_count}."
+        ));
         blacklist = load()?;
     }
 }

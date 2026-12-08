@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::process::{Command, Output};
+use std::os::unix::process::ExitStatusExt;
 
 use crate::subscription_url::parse_subscription_url;
 use crate::subscriptions::Subscription;
@@ -20,17 +21,52 @@ const MAX_REDIRECTS: &str = "5";
 /// installation is reported before attempting each individual download.
 pub(crate) fn check_download_tool() -> AppResult<()> {
     if command_exists("curl") {
-        let output = Command::new("curl").arg("--version").output()
-            .map_err(|error| format!("Не удалось запустить curl для предварительной проверки: {error}"))?;
+        let output = run_curl_version();
         if output.status.success() {
             return Ok(());
         }
 
-        let details = command_output_details(&output);
-        let diagnostics = collect_curl_diagnostics();
+        eprintln!(
+            "curl не прошёл проверку запуска. Пробуем восстановить curl/libcurl по очереди."
+        );
+        let initial_error = command_output_details(&output);
+
+        // Refresh package indexes once, then upgrade the runtime library and
+        // executable separately. Never run a blanket "opkg upgrade".
+        let update = Command::new("opkg").arg("update").output()
+            .map_err(|error| format!("Не удалось запустить opkg update для восстановления curl: {error}"))?;
+        if !update.status.success() {
+            return Err(format!(
+                "curl не запускается: {initial_error}\nНе удалось обновить списки Entware (opkg update): {}\nДиагностика:\n{}",
+                command_output_details(&update),
+                collect_curl_diagnostics()
+            ).into());
+        }
+
+        for package in ["libcurl", "curl"] {
+            eprintln!("Проверяем обновление пакета {package}...");
+            let upgrade = Command::new("opkg").args(["upgrade", package]).output()
+                .map_err(|error| format!("Не удалось запустить opkg upgrade {package}: {error}"))?;
+
+            if !upgrade.status.success() {
+                eprintln!(
+                    "Не удалось обновить {package}: {}. Проверяем curl и продолжаем восстановление.",
+                    command_output_details(&upgrade)
+                );
+            }
+
+            let check = run_curl_version();
+            if check.status.success() {
+                eprintln!("curl восстановлен после проверки пакета {package}.");
+                return Ok(());
+            }
+        }
+
+        let final_error = run_curl_version();
         return Err(format!(
-            "Обнаружен curl, но он не проходит проверку запуска (curl --version, код {}). {}\nДиагностика окружения:\n{}",
-            output.status, details, diagnostics
+            "Не удалось восстановить curl последовательным обновлением libcurl и curl.\nПервоначальная ошибка: {initial_error}\nПоследняя ошибка: {}\nДиагностика окружения:\n{}",
+            command_output_details(&final_error),
+            collect_curl_diagnostics()
         ).into());
     }
 
@@ -48,6 +84,17 @@ pub(crate) fn check_download_tool() -> AppResult<()> {
     }
 
     Err("Для загрузки подписок требуется curl или wget.".into())
+}
+
+fn run_curl_version() -> Output {
+    Command::new("curl")
+        .arg("--version")
+        .output()
+        .unwrap_or_else(|error| Output {
+            status: std::process::ExitStatus::from_raw(127 << 8),
+            stdout: Vec::new(),
+            stderr: format!("Не удалось запустить curl: {error}").into_bytes(),
+        })
 }
 
 fn command_output_details(output: &Output) -> String {

@@ -379,14 +379,4 @@ fn is_loopback_rule(rule: &serde_json::Map<String, Value>) -> bool {
     tags.len() == 1 && matches!(tags[0].as_str(), Some(LOOPBACK_PRIMARY) | Some(LOOPBACK_RESERVE))
 }
 
-fn ensure_loopback_rules(rules: &mut Vec<Value>) {
-    let primary = json!({"type":"field","inboundTag":[LOOPBACK_PRIMARY],"balancerTag":RESERVE_TAG});
-    let reserve = json!({"type":"field","inboundTag":[LOOPBACK_RESERVE],"balancerTag":REST_TAG});
-    let mut user_rules = Vec::new();
-    for rule in rules.drain(..) {
-        if !rule.as_object().map(is_loopback_rule).unwrap_or(false) { user_rules.push(rule); }
-    }
-    rules.push(primary);
-    rules.push(reserve);
-    rules.extend(user_rules);
-}
+

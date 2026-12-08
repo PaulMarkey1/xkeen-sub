@@ -260,6 +260,21 @@ pub fn run_install_config_check() -> AppResult<()> {
         &mut changed,
     )?;
 
+    // Keep API inbound, API outbound and routing rule consistent. The API
+    // outbound is required for the inboundTag=api -> outboundTag=api rule.
+    let mut api_documents: Vec<(String, Value)> = configs.iter()
+        .map(|config| (config.name.clone(), config.document.clone()))
+        .collect();
+    crate::xray_probe::ensure_api_configuration(&mut api_documents, 10085)?;
+    for (name, document) in api_documents {
+        if let Some(index) = configs.iter().position(|config| config.name == name) {
+            if configs[index].document != document {
+                configs[index].document = document;
+                changed.insert(index);
+            }
+        }
+    }
+
     // Check every top-level Observatory variant in every JSON/JSONC file.
     let mut observatory_locations = Vec::<(usize, String)>::new();
     for (index, config) in configs.iter().enumerate() {

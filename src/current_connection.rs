@@ -811,3 +811,47 @@ mod tests {
     }
 
 }
+
+/// Command-line interface for current-node operations.
+pub fn run_command(args: &[String]) -> AppResult<()> {
+    match args {
+        [] => run(),
+        [action] if action == "status" => {
+            if let Err(failure) = tick() {
+                warning(&format!("Не удалось обновить состояние ручного выбора: {failure}"));
+            }
+            show_current();
+            show_forced_status()
+        }
+        [action, flag, value] if action == "select" && flag == "--tag" => {
+            force_target(value)?;
+            success(&format!("Подключение {value} выбрано принудительно."));
+            show_forced_status()
+        }
+        [action] if action == "reset" => {
+            reset_after_update()?;
+            success("Принудительный выбор снят. Восстановлен автоматический режим.");
+            Ok(())
+        }
+        [action, flag, value] if action == "timeout" && flag == "--seconds" => {
+            let seconds = value.parse::<u64>()
+                .map_err(|_| "Параметр --seconds должен быть целым числом секунд.")?;
+            if seconds == 0 {
+                return Err("Время возврата должно быть больше нуля. Для режима без таймера используйте --until-restart.".into());
+            }
+            let mut settings = load_settings()?;
+            settings.return_after_seconds = Some(seconds);
+            save_settings(&settings)?;
+            success(&format!("Время ручного выбора установлено: {} секунд.", seconds));
+            Ok(())
+        }
+        [action, flag] if action == "timeout" && flag == "--until-restart" => {
+            let mut settings = load_settings()?;
+            settings.return_after_seconds = None;
+            save_settings(&settings)?;
+            success("Ручной выбор будет действовать до перезагрузки Xray или обновления подписок.");
+            Ok(())
+        }
+        _ => Err("Неверные параметры node. Используйте: node status | select --tag TAG | reset | timeout --seconds N | timeout --until-restart.".into()),
+    }
+}

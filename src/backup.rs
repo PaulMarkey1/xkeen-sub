@@ -17,6 +17,7 @@ const SUBSCRIPTIONS_FILE: &str = "/opt/etc/xkeen-sub/sub.json";
 const BASELINE_DIR: &str = "/opt/etc/xkeen-sub/baseline";
 const USER_ARCHIVE_FILE: &str = "/opt/etc/xkeen-sub/old-user-outbound.json";
 const BLACKLIST_FILE: &str = "/opt/etc/xkeen-sub/blacklist.json";
+const AUTO_UPDATE_FILE: &str = "/opt/etc/xkeen-sub/auto-update.json";
 const SETTINGS_FILE: &str = "/opt/etc/xkeen-sub/backup-settings.json";
 const AUTOMATIC_RETENTION_DAYS: i64 = 3;
 const MIN_DAILY_LIMIT: usize = 5;
@@ -726,6 +727,7 @@ fn collect_snapshot_files(output: &mut Vec<BackupSource>, require_xray_root: boo
     collect_optional_backup_file(Path::new(SUBSCRIPTIONS_FILE), "Реестр подписок", output)?;
     collect_optional_backup_file(Path::new(USER_ARCHIVE_FILE), "Архив пользовательских подключений", output)?;
     collect_optional_backup_file(Path::new(BLACKLIST_FILE), "Чёрный список подключений", output)?;
+    collect_optional_backup_file(Path::new(AUTO_UPDATE_FILE), "Расписания автообновления", output)?;
     collect_existing_backup_files(Path::new(BASELINE_DIR), "Baseline подписок", output)?;
     Ok(())
 }
@@ -896,6 +898,7 @@ fn is_full_snapshot_path(path: &Path) -> bool {
         || path == Path::new(SUBSCRIPTIONS_FILE)
         || path == Path::new(USER_ARCHIVE_FILE)
         || path == Path::new(BLACKLIST_FILE)
+        || path == Path::new(AUTO_UPDATE_FILE)
         || path.starts_with(Path::new(BASELINE_DIR))
 }
 

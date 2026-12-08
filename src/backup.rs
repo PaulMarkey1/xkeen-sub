@@ -1038,9 +1038,11 @@ fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppRe
     if let Err(error)=apply_full_snapshot(record) {
         let rollback=apply_full_snapshot(&safety_record);
         let restart=crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let cron_refresh=crate::auto_update::refresh_cron();
         let msg=rollback.as_ref().map(|_|"успешно".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
-        safety.event("RESTORE",&format!("Ошибка восстановления {}: {error}; откат: {msg}; запуск XKeen: {restart}",record.id))?;
-        return Err(format!("Не удалось восстановить снимок: {error}; откат: {msg}").into());
+        let cron=cron_refresh.as_ref().map(|_|"обновлён".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
+        safety.event("RESTORE",&format!("Ошибка восстановления {}: {error}; откат: {msg}; запуск XKeen: {restart}; cron: {cron}",record.id))?;
+        return Err(format!("Не удалось восстановить снимок: {error}; откат: {msg}; cron: {cron}").into());
     }
     if let Err(error)=crate::update_apply::restart_xkeen_after_restore(&mut safety) {
         let rollback=apply_full_snapshot(&safety_record);

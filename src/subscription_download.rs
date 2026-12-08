@@ -63,7 +63,7 @@ fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
 
     let final_details = run_curl_version()
         .map(|output| command_output_details(&output))
-        .unwrap_or_else(|error| error);
+        .unwrap_or_else(|error| error.to_string());
     Err(format!(
         "Не удалось восстановить curl после последовательной проверки пакетов libcurl и curl.\nИсходная ошибка: {initial_details}\nПоследняя ошибка: {final_details}\nДиагностика:\n{}",
         collect_curl_diagnostics()

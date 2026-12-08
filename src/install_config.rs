@@ -977,6 +977,48 @@ mod tests {
     }
 
     #[test]
+    fn installer_adds_api_outbound_and_routing_rule() {
+        let dir = std::path::Path::new("/tmp/xkeen-sub-test");
+        let mut configs = vec![
+            super::ConfigFile {
+                path: dir.join("00_api.json"),
+                name: "00_api.json".to_owned(),
+                original: String::new(),
+                document: json!({
+                    "api": {"services":["RoutingService","StatsService"],"tag":"api"},
+                    "inbounds": [{"protocol":"tunnel","listen":"127.0.0.1","port":10085,
+                        "settings":{"address":"127.0.0.1"},"tag":"api"}]
+                }),
+            },
+            super::ConfigFile {
+                path: dir.join("04_outbounds.json"),
+                name: "04_outbounds.json".to_owned(),
+                original: String::new(),
+                document: json!({"outbounds":[
+                    {"tag":"direct","protocol":"freedom"},
+                    {"tag":"block","protocol":"blackhole"}
+                ]}),
+            },
+            super::ConfigFile {
+                path: dir.join("05_routing.json"),
+                name: "05_routing.json".to_owned(),
+                original: String::new(),
+                document: json!({"routing":{"rules":[]}}),
+            },
+        ];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_api_components(&mut configs, &mut changed).unwrap();
+        assert!(configs[1].document["outbounds"].as_array().unwrap().iter().any(|outbound|
+            outbound["tag"] == "api" && outbound["protocol"] == "freedom"
+        ));
+        assert!(configs[2].document["routing"]["rules"].as_array().unwrap().iter().any(|rule|
+            rule["inboundTag"] == json!(["api"]) && rule["outboundTag"] == "api"
+        ));
+        assert!(changed.contains(&1));
+        assert!(changed.contains(&2));
+    }
+
+    #[test]
     fn replaces_existing_00_api_configuration_with_the_required_template() {
         let dir = std::path::Path::new("/tmp/xkeen-sub-test");
         let mut configs = vec![super::ConfigFile {

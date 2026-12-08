@@ -816,7 +816,7 @@ fn show_record_menu(id: &str) -> AppResult<bool> {
         match read_input("Выберите действие: ")?.as_str() {
             "1" => { if show_log(&record.path.join("log.txt"))? { return Ok(true); } },
             "2" => { if show_files(&record)? { return Ok(true); } },
-            "3" => restore_record(&record)?,
+            "3" => restore_record(&record, false)?,
             "4" => {
                 if is_active_record(&record) {
                     warning("Нельзя удалить резервную запись, пока она используется работающим update.");
@@ -865,15 +865,15 @@ fn show_files(record: &BackupRecord) -> AppResult<bool> {
     Ok(read_input("Enter — назад, 0 — выход: ")?.trim() == "0")
 }
 
-fn restore_record(record: &BackupRecord) -> AppResult<()> {
+fn restore_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
     let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
         .ok_or("Сейчас выполняется обновление или другая операция. Повторите восстановление позже.")?;
     if !record.path.is_dir() {
         return Err(format!("Резервная запись {} больше не существует.", record.id).into());
     }
     let log = record.path.join("log.txt");
-    if read_full_snapshot_file_count(&log).is_some() { restore_full_snapshot_record(record) }
-    else { restore_legacy_record(record) }
+    if read_full_snapshot_file_count(&log).is_some() { restore_full_snapshot_record(record, confirmed) }
+    else { restore_legacy_record(record, confirmed) }
 }
 
 fn read_full_snapshot_file_count(log_path: &Path) -> Option<usize> {
@@ -1008,12 +1008,12 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn restore_full_snapshot_record(record: &BackupRecord) -> AppResult<()> {
+fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
     if is_active_record(record) { warning("Нельзя восстанавливать резервную запись, пока она используется работающим update."); return Ok(()); }
     let status=read_summary(&record.path.join("log.txt")).get("status").cloned().unwrap_or_default();
     if status.is_empty() { warning("В журнале полного снимка отсутствует итоговый статус. Восстановление запрещено."); return Ok(()); }
     validate_full_snapshot(record)?;
-    if !confirm(&format!("Восстановить полный снимок {}? Все конфигурации Xray и xkeen-sub будут возвращены к состоянию точки; более поздние файлы будут удалены.",record.id))? {
+    if !confirmed && !confirm(&format!("Восстановить полный снимок {}? Все конфигурации Xray и xkeen-sub будут возвращены к состоянию точки; более поздние файлы будут удалены.",record.id))? {
         warning("Восстановление отменено."); return Ok(());
     }
     let mut safety=BackupSession::start("Полный защитный снимок перед восстановлением")?;
@@ -1044,7 +1044,7 @@ fn restore_full_snapshot_record(record: &BackupRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
+fn restore_legacy_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
     if is_active_record(record) {
         warning("Нельзя восстанавливать резервную запись, пока она используется работающим update.");
         return Ok(());
@@ -1062,7 +1062,7 @@ fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
         return Ok(());
     }
 
-    if !confirm(&format!(
+    if !confirmed && !confirm(&format!(
         "Восстановить старую резервную запись {}? Будут возвращены {} сохранённых файлов и удалены {} файлов, созданных обновлением.",
         record.id, mappings.len(), created_paths.len()
     ))? {
@@ -1458,8 +1458,13 @@ fn read_file_metadata(log_path: &Path, source: &Path) -> AppResult<Option<FileMe
 }
 
 fn restore_file_atomically(path: &Path, content: &[u8], metadata: FileMetadata) -> AppResult<()> {
+    if path.components().any(|component| matches!(component, Component::ParentDir)) {
+        return Err(format!("Недопустимый путь восстановления: {}", path.display()).into());
+    }
     let parent = path.parent().ok_or("Не удалось определить каталог восстанавливаемого файла.")?;
+    ensure_safe_restore_parent(parent)?;
     fs::create_dir_all(parent)?;
+    ensure_safe_restore_parent(parent)?;
     if let Ok(current) = fs::symlink_metadata(path) {
         if current.file_type().is_symlink() || !current.is_file() {
             return Err(format!("Нельзя восстановить файл поверх небезопасного объекта: {}", path.display()).into());
@@ -1809,7 +1814,7 @@ fn show_files_cli(id: &str) -> AppResult<()> {
 
 fn restore_record_cli(id: &str) -> AppResult<()> {
     let record = find_record(id)?;
-    restore_record(&record)
+    restore_record(&record, true)
 }
 
 fn delete_record_cli(id: &str) -> AppResult<()> {
@@ -1825,6 +1830,22 @@ fn delete_record_cli(id: &str) -> AppResult<()> {
     }
     fs::remove_dir_all(&record.path)?;
     success(&format!("Резервная запись {id} удалена."));
+    Ok(())
+}
+
+fn ensure_safe_restore_parent(parent: &Path) -> AppResult<()> {
+    let mut current = PathBuf::new();
+    for component in parent.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("Небезопасный каталог восстановления: {}", current.display()).into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Не удалось проверить каталог {}: {error}", current.display()).into()),
+        }
+    }
     Ok(())
 }
 

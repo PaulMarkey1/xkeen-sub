@@ -538,7 +538,8 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
         [action, id] if action == "files" => show_files_cli(id),
         [action, id, confirm] if action == "restore" && confirm == "--yes" => restore_record_cli(id),
         [action, id, confirm] if action == "delete" && confirm == "--yes" => delete_record_cli(id),
-        [action] if action == "user-backup" || action == "full" => create_full_backup(),
+        [action] if action == "user-backup" || action == "full" => create_full_backup(false),
+        [action, confirm] if (action == "user-backup" || action == "full") && confirm == "--yes" => create_full_backup(true),
         [action] if action == "clear" => delete_all_backups(false),
         [action, confirm] if action == "clear" && confirm == "--yes" => delete_all_backups(true),
         [action, id] if action == "list" => show_record_cli(id),
@@ -585,7 +586,7 @@ fn run_menu() -> AppResult<bool> {
             "1" => change_limit()?,
             "2" => change_mode()?,
             "3" => { if list_interactive()? { return Ok(true); } },
-            "4" => create_full_backup()?,
+            "4" => create_full_backup(false)?,
             "5" => delete_all_backups(false)?,
             "6" => return Ok(false),
             "0" => return Ok(true),
@@ -643,14 +644,16 @@ fn change_mode() -> AppResult<()> {
     }
 }
 
-fn create_full_backup() -> AppResult<()> {
+fn create_full_backup(confirmed: bool) -> AppResult<()> {
     title("СОЗДАНИЕ USER-BACKUP");
     info("Будет сохранён снимок рабочих конфигураций Xray, подписок, baseline и пользовательских подключений.");
     info("Служебные файлы программы, настройки хранения и каталоги резервных копий в снимок не входят.");
-    if !confirm("Создать полную резервную копию текущего состояния?")? {
+    if !confirmed && !confirm("Создать полную резервную копию текущего состояния?")? {
         warning("Создание user-backup отменено.");
         return Ok(());
     }
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите создание резервной копии позже.")?;
 
     let mut backup = BackupSession::start_user_backup("Ручная точка восстановления user-backup")?;
     let saved = backup.saved_files;
@@ -863,6 +866,11 @@ fn show_files(record: &BackupRecord) -> AppResult<bool> {
 }
 
 fn restore_record(record: &BackupRecord) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите восстановление позже.")?;
+    if !record.path.is_dir() {
+        return Err(format!("Резервная запись {} больше не существует.", record.id).into());
+    }
     let log = record.path.join("log.txt");
     if read_full_snapshot_file_count(&log).is_some() { restore_full_snapshot_record(record) }
     else { restore_legacy_record(record) }
@@ -1123,6 +1131,8 @@ fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
 }
 
 fn delete_all_backups(confirmed: bool) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите удаление позже.")?;
     let records=load_records()?;
     if records.is_empty(){info("Точек восстановления для удаления нет.");return Ok(());}
     if records.iter().any(is_active_record){warning("Нельзя удалить все точки, пока выполняется операция, использующая резервную запись. Повторите после её завершения.");return Ok(());}
@@ -1164,6 +1174,8 @@ fn load_settings() -> AppResult<BackupSettings> {
 }
 
 fn save_settings(settings: &BackupSettings) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите изменение настроек резервирования позже.")?;
     fs::create_dir_all(Path::new(SETTINGS_FILE).parent().ok_or("Не удалось определить каталог настроек.")?)?;
     let content = serde_json::to_vec_pretty(settings)?;
     let temporary = format!("{SETTINGS_FILE}.tmp");
@@ -1200,7 +1212,7 @@ fn print_help() {
     command_help("backup", "Открыть меню резервирования");
     command_help("backup limit N", "Установить дневной лимит записей (минимум 5)");
     command_help("backup mode auto|unlimited", "Выбрать хранение 3 дня или бессрочное хранение");
-    command_help("backup user-backup", "Создать ручную полную точку восстановления");
+    command_help("backup user-backup --yes", "Создать ручную полную точку без вопросов");
     command_help("backup clear --yes", "Удалить все точки после явного подтверждения");
     command_help("backup list", "Просмотреть резервные копии");
     command_help("backup show ID", "Показать сведения о записи");
@@ -1801,6 +1813,8 @@ fn restore_record_cli(id: &str) -> AppResult<()> {
 }
 
 fn delete_record_cli(id: &str) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите удаление позже.")?;
     let record = find_record(id)?;
     if is_active_record(&record) {
         return Err("Нельзя удалить резервную запись, пока она используется работающей операцией.".into());

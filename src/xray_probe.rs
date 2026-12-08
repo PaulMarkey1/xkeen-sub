@@ -8,10 +8,10 @@ pub(crate) fn ensure_api_configuration(
     documents: &mut Vec<(String, Value)>,
     api_port: u16,
 ) -> AppResult<()> {
-    ensure_api(documents, api_port, false)
+    ensure_api(documents, api_port)
 }
 
-fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16, isolated: bool) -> AppResult<()> {
+fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<()> {
     // An API key alone is not sufficient: old installations may contain an
     // empty/partial object without a tag, services, inbound, outbound or route.
     let api_index = match documents.iter().position(|(_, value)| value.get("api").is_some()) {
@@ -58,11 +58,8 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16, isolated: boo
     } else {
         preferred_api_tag.clone()
     };
-    let effective_api_port = if isolated {
-        api_port
-    } else {
-        available_config_port(documents, api_port, &api_tag)
-    };
+    let used_ports = configured_inbound_ports(documents, &api_tag);
+    let effective_api_port = available_config_port(&used_ports, api_port)?;
     documents[api_index].1["api"]["tag"] = Value::String(api_tag.clone());
 
     let services = documents[api_index].1["api"].get_mut("services")
@@ -97,16 +94,13 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16, isolated: boo
                 object.insert("tag".to_owned(), Value::String(api_tag.clone()));
                 object.insert("protocol".to_owned(), Value::String("dokodemo-door".to_owned()));
                 object.insert("settings".to_owned(), json!({"address":"127.0.0.1"}));
-                if isolated {
+                if object.get("listen").and_then(Value::as_str).is_none() {
                     object.insert("listen".to_owned(), Value::String("127.0.0.1".to_owned()));
+                }
+                let existing_port = object.get("port").and_then(Value::as_u64)
+                    .and_then(|port| u16::try_from(port).ok());
+                if existing_port.map(|port| used_ports.contains(&port)).unwrap_or(true) {
                     object.insert("port".to_owned(), json!(effective_api_port));
-                } else {
-                    if object.get("listen").and_then(Value::as_str).is_none() {
-                        object.insert("listen".to_owned(), Value::String("127.0.0.1".to_owned()));
-                    }
-                    if object.get("port").and_then(Value::as_u64).filter(|port| *port > 0 && *port <= u16::MAX as u64).is_none() {
-                        object.insert("port".to_owned(), json!(effective_api_port));
-                    }
                 }
                 let mut rebuilt = Vec::with_capacity(inbounds.len());
                 for existing in std::mem::take(inbounds) {
@@ -116,7 +110,7 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16, isolated: boo
                             rebuilt.push(inbound.clone());
                             api_inbound_found = true;
                         }
-                    } else if !isolated {
+                    } else {
                         rebuilt.push(existing);
                     }
                 }
@@ -198,30 +192,25 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16, isolated: boo
             }));
     }
 
-    // In the helper process only the API inbound remains; the active config
-    // keeps every user's other inbound untouched.
-    if isolated {
-        for (_, document) in documents.iter_mut() {
-            if let Some(inbounds) = document.get_mut("inbounds").and_then(Value::as_array_mut) {
-                inbounds.retain(|inbound| inbound.get("tag").and_then(Value::as_str) == Some(api_tag.as_str()));
-            }
-        }
-    }
     Ok(())
 }
 
-fn available_config_port(documents: &[(String, Value)], preferred: u16, api_tag: &str) -> u16 {
-    let used: Vec<u16> = documents.iter()
+fn configured_inbound_ports(documents: &[(String, Value)], api_tag: &str) -> std::collections::BTreeSet<u16> {
+    documents.iter()
         .filter_map(|(_, doc)| doc.get("inbounds").and_then(Value::as_array))
         .flatten()
         .filter(|inbound| inbound.get("tag").and_then(Value::as_str) != Some(api_tag))
         .filter_map(|inbound| inbound.get("port").and_then(Value::as_u64))
         .filter_map(|port| u16::try_from(port).ok())
-        .collect();
+        .collect()
+}
+
+fn available_config_port(used: &std::collections::BTreeSet<u16>, preferred: u16) -> AppResult<u16> {
     if !used.contains(&preferred) {
-        return preferred;
+        return Ok(preferred);
     }
-    (10085..=20000).find(|port| !used.contains(port)).unwrap_or(preferred)
+    (10085..=20000).find(|port| !used.contains(port))
+        .ok_or_else(|| "Не удалось подобрать свободный порт для API Xray в диапазоне 10085–20000.".into())
 }
 
 fn unique_tag(base: &str, existing: &[String]) -> String {
@@ -253,11 +242,11 @@ mod api_tests {
             json!({"routing":{"rules":[]}}),
         )];
 
-        ensure_api(&mut docs, 10085, false).unwrap();
+        ensure_api(&mut docs, 10085).unwrap();
 
         let api_doc = docs.iter().find(|(_, value)| value.get("api").is_some()).unwrap();
         let tag = api_doc.1["api"]["tag"].as_str().unwrap();
-        assert_eq!(api_doc.1["api"]["services"], json!(["RoutingService","ObservatoryService"]));
+        assert_eq!(api_doc.1["api"]["services"], json!(["RoutingService","StatsService"]));
         assert!(docs.iter().any(|(_, value)| value.get("inbounds").and_then(Value::as_array)
             .map(|items| items.iter().any(|item| item["tag"] == tag && item["port"] == 10085))
             .unwrap_or(false)));
@@ -291,7 +280,7 @@ mod api_tests {
         ensure_api(&mut docs, 10085, false).unwrap();
 
         assert_eq!(docs[0].1["api"]["tag"], "api");
-        assert_eq!(docs[0].1["api"]["services"], json!(["StatsService","RoutingService","ObservatoryService"]));
+        assert_eq!(docs[0].1["api"]["services"], json!(["StatsService","RoutingService"]));
         assert_eq!(docs[0].1["inbounds"].as_array().unwrap().len(), 2);
         assert_eq!(docs[0].1["inbounds"][0]["port"], 10086);
         assert_eq!(docs[0].1["inbounds"][1]["tag"], "socks-in");

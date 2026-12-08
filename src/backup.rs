@@ -531,10 +531,16 @@ pub fn run() -> AppResult<()> {
 pub fn run_command(args: &[String]) -> AppResult<()> {
     match args {
         [] => run_menu().map(|_| ()),
-        [action] if action == "help" => { print_help(); Ok(()) },
+        [action] if action == "help" || action == "--help" => { print_help(); Ok(()) },
         [action] if action == "list" => list_interactive().map(|_| ()),
+        [action, id] if action == "show" => show_record_cli(id),
+        [action, id] if action == "log" => show_log_cli(id),
+        [action, id] if action == "files" => show_files_cli(id),
+        [action, id, confirm] if action == "restore" && confirm == "--yes" => restore_record_cli(id),
+        [action, id, confirm] if action == "delete" && confirm == "--yes" => delete_record_cli(id),
         [action] if action == "user-backup" || action == "full" => create_full_backup(),
-        [action] if action == "clear" => delete_all_backups(),
+        [action] if action == "clear" => delete_all_backups(false),
+        [action, confirm] if action == "clear" && confirm == "--yes" => delete_all_backups(true),
         [action, id] if action == "list" => show_record_menu(id).map(|_| ()),
         [action, value] if action == "limit" => {
             let limit = usize::try_from(parse_number(value, MIN_DAILY_LIMIT as u64, "дневной лимит")?)
@@ -1116,13 +1122,13 @@ fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn delete_all_backups() -> AppResult<()> {
+fn delete_all_backups(confirmed: bool) -> AppResult<()> {
     let records=load_records()?;
     if records.is_empty(){info("Точек восстановления для удаления нет.");return Ok(());}
     if records.iter().any(is_active_record){warning("Нельзя удалить все точки, пока выполняется операция, использующая резервную запись. Повторите после её завершения.");return Ok(());}
     title("УДАЛЕНИЕ ВСЕХ ТОЧЕК ВОССТАНОВЛЕНИЯ");
     warning("Будут удалены все копии, включая user-backup, первые точки дня и защищённые записи.");
-    if !confirm(&format!("Безвозвратно удалить все {} точек восстановления?",records.len()))?{warning("Удаление отменено. Резервные копии не затронуты.");return Ok(());}
+    if !confirmed && !confirm(&format!("Безвозвратно удалить все {} точек восстановления?",records.len()))?{warning("Удаление отменено. Резервные копии не затронуты.");return Ok(());}
     let mut removed=0usize;
     for record in records {fs::remove_dir_all(&record.path).map_err(|e|format!("Не удалось удалить {}: {e}",record.id))?;removed+=1;}
     success(&format!("Удалены все точки восстановления: {removed}."));Ok(())
@@ -1195,9 +1201,13 @@ fn print_help() {
     command_help("backup limit N", "Установить дневной лимит записей (минимум 5)");
     command_help("backup mode auto|unlimited", "Выбрать хранение 3 дня или бессрочное хранение");
     command_help("backup user-backup", "Создать ручную полную точку восстановления");
-    command_help("backup clear", "Удалить все точки восстановления после подтверждения");
+    command_help("backup clear --yes", "Удалить все точки после явного подтверждения");
     command_help("backup list", "Просмотреть резервные копии");
-    command_help("backup list ID", "Открыть выбранную резервную запись");
+    command_help("backup show ID", "Показать сведения о записи");
+    command_help("backup log ID", "Показать подробный журнал");
+    command_help("backup files ID", "Показать список файлов");
+    command_help("backup restore ID --yes", "Восстановить запись");
+    command_help("backup delete ID --yes", "Удалить одну запись, если она не защищена");
 }
 
 fn command_help(command: &str, description: &str) {
@@ -1748,3 +1758,59 @@ impl Drop for BackupSession {
         }
     }
 }
+
+fn show_record_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    let summary = read_summary(&record.path.join("log.txt"));
+    title("РЕЗЕРВНАЯ КОПИЯ");
+    info(&format!("ID: {}", record.id));
+    info(&format!("Дата: {}", record.date));
+    info(&format!("Время: {}", summary.get("time").map(String::as_str).unwrap_or("неизвестно")));
+    info(&format!("Статус: {}", summary.get("status").map(String::as_str).unwrap_or("неизвестно")));
+    info(&format!("Сохранено файлов: {}", summary.get("saved").map(String::as_str).unwrap_or("?")));
+    Ok(())
+}
+
+fn show_log_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    println!("{}", fs::read_to_string(record.path.join("log.txt"))?);
+    Ok(())
+}
+
+fn show_files_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    let log_path = record.path.join("log.txt");
+    let files = read_file_mappings(&log_path)?;
+    let created = read_created_paths(&log_path)?;
+    if files.is_empty() && created.is_empty() {
+        info("В этой резервной записи нет файловых операций.");
+    } else {
+        for (source, stored) in files {
+            info_prefix(&source.display().to_string(), &format!("сохранён в копии как {}.", stored.display()));
+        }
+        for path in created {
+            info_prefix(&path.display().to_string(), "будет удалён при восстановлении — файл создан обновлением.");
+        }
+    }
+    Ok(())
+}
+
+fn restore_record_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    restore_record(&record)
+}
+
+fn delete_record_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    if is_active_record(&record) {
+        return Err("Нельзя удалить резервную запись, пока она используется работающей операцией.".into());
+    }
+    let records = load_records()?;
+    if is_retention_protected(&record, &records)? {
+        return Err("Эта точка защищена в течение трёх дней. Для принудительного удаления используйте backup clear --yes.".into());
+    }
+    fs::remove_dir_all(&record.path)?;
+    success(&format!("Резервная запись {id} удалена."));
+    Ok(())
+}
+

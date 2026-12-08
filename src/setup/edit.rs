@@ -98,9 +98,9 @@ pub fn run() -> AppResult<bool> {
                         }
                     };
 
-                    store.subscriptions[index].url = url;
-                    save_subscriptions(&store)?;
-                    success("Новая ссылка сохранена.");
+                    let id = store.subscriptions[index].id.clone();
+                    edit_by_id(&id, None, Some(&url))?;
+                    store = load_subscriptions()?;
                 }
                 "3" => break,
                 "0" => return Ok(true),
@@ -180,6 +180,8 @@ pub fn edit_by_id(id: &str, name: Option<Option<String>>, url: Option<&str>) -> 
         crate::subscription_rename::rename_subscription(&mut store, index, name)?;
         success(&format!("Имя подписки {id} изменено."));
     } else if let Some(value) = url {
+        let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+            .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите изменение позже.")?;
         let normalized = crate::subscription_url::normalize_subscription_url(value.trim())
             .map_err(|reason| format!("Некорректная ссылка подписки: {}", reason.add_prompt_message()))?;
         if store.subscriptions.iter().enumerate().any(|(other_index, item)| {

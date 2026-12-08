@@ -975,9 +975,11 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
 
     let mut current = Vec::new();
     collect_snapshot_files(&mut current, false)?;
+    // Keep lexical /opt paths: Entware may expose /opt as a symlink, while
+    // collect_snapshot_files has already rejected symlinks below that root.
     let current_paths: BTreeSet<PathBuf> = current.iter()
-        .map(|source| source.path.canonicalize().map_err(|error| format!("Не удалось определить {}: {error}", source.path.display())))
-        .collect::<Result<_, _>>()?;
+        .map(|source| source.path.clone())
+        .collect();
 
     for extra in current_paths.difference(&snapshot_paths) {
         if !is_full_snapshot_path_for_version(extra, version) {

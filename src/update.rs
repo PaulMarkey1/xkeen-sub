@@ -225,6 +225,16 @@ fn run_inner(
     }
 
     let advanced_mode = is_advanced_mode()?;
+    if state.prepared.is_empty() && state.baseline_updates.is_empty() && state.failed.is_empty() {
+        backup.event(
+            "UPDATE",
+            if advanced_mode {
+                "Подписки не изменились. Выполняется повторный выбор серверов для трёх служебных балансировщиков Advanced."
+            } else {
+                "Подписки не изменились. Обновление рабочих подключений не требуется."
+            },
+        )?;
+    }
     let result = if removed_blacklist_entries > 0 {
         update_configuration_with_blacklist(&store.subscriptions, &state, backup, &blacklist)
     } else if state.prepared.is_empty() && !advanced_mode {
@@ -263,7 +273,9 @@ fn log_auto_update_summary(
         .collect();
     let changed: HashSet<&str> = state.prepared.iter()
         .map(|item| item.id.as_str())
-        .chain(state.baseline_updates.iter().map(|item| item.id.as_str()))
+        .collect();
+    let baseline_changed: HashSet<&str> = state.baseline_updates.iter()
+        .map(|item| item.id.as_str())
         .collect();
 
     let mut updated_count = 0usize;
@@ -286,12 +298,11 @@ fn log_auto_update_summary(
             format!("{label} — не обновлена: {message}.")
         } else if changed.contains(subscription.id.as_str()) && applied {
             updated_count += 1;
-            if state.prepared.iter().any(|item| item.id == subscription.id) {
-                format!("{label} — обновлена.")
-            } else {
-                format!("{label} — обновлена; изменился только baseline, подключения прежние.")
-            }
-        } else if changed.contains(subscription.id.as_str()) {
+            format!("{label} — обновлена.")
+        } else if baseline_changed.contains(subscription.id.as_str()) && applied {
+            updated_count += 1;
+            format!("{label} — обновлена; изменился только baseline, подключения прежние.")
+        } else if changed.contains(subscription.id.as_str()) || baseline_changed.contains(subscription.id.as_str()) {
             failed_count += 1;
             format!("{label} — не обновлена: {}.", backup.outcome_summary())
         } else {

@@ -310,6 +310,8 @@ pub fn uninstall() -> AppResult<()> {
         .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
     let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
         .ok_or("Сейчас выполняется обновление конфигурации. Повторите удаление позже.")?;
+    crate::auto_update::remove_cron_entry()?;
+    remove_if_exists(Path::new("/opt/etc/xkeen-sub/node-state.json"))?;
     if delete_subscriptions {
         remove_if_exists(subscriptions_path)?;
     }
@@ -587,6 +589,8 @@ pub fn uninstall_cli(delete_subscriptions: bool, confirmed: bool) -> AppResult<(
         .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
     let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
         .ok_or("Сейчас выполняется обновление конфигурации. Повторите удаление позже.")?;
+    crate::auto_update::remove_cron_entry()?;
+    remove_if_exists(Path::new("/opt/etc/xkeen-sub/node-state.json"))?;
     let executable = std::env::current_exe()?;
     let subscriptions_path = Path::new(SUBSCRIPTIONS_FILE);
     let config_path = Path::new(CONFIG_FILE);

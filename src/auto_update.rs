@@ -305,6 +305,16 @@ fn target_label(target: &Target, subscriptions: &[crate::subscriptions::Subscrip
     }
 }
 
+fn validate_target_exists(target: &Target) -> AppResult<()> {
+    if let Target::Subscription(id) = target {
+        let store = crate::subscriptions::load_subscriptions()?;
+        if !store.subscriptions.iter().any(|subscription| subscription.id == *id) {
+            return Err(format!("Подписка {id} больше не существует.").into());
+        }
+    }
+    Ok(())
+}
+
 fn normalize_job_ids(config: &mut Config) {
     for (index, job) in config.jobs.iter_mut().enumerate() {
         job.id = index as u64 + 1;
@@ -317,6 +327,7 @@ fn add_job() -> AppResult<()> {
     let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
         .ok_or("Сейчас выполняется автообновление по расписанию. Повторите добавление позже.")?;
     let mut config = load()?;
+    validate_target_exists(&target)?;
     normalize_job_ids(&mut config);
     let id = config.next_id;
     config.next_id = id.checked_add(1).ok_or("Исчерпаны номера расписаний.")?;
@@ -334,6 +345,7 @@ fn edit_job() -> AppResult<()> {
     let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
         .ok_or("Сейчас выполняется автообновление по расписанию. Повторите изменение позже.")?;
     let mut latest = load()?;
+    validate_target_exists(&target)?;
     let Some(job) = latest.jobs.iter_mut().find(|job| job.id == selected.id) else {
         return Err("Расписание уже удалено. Обновите список и повторите изменение.".into());
     };
@@ -791,6 +803,7 @@ fn add_job_cli(args: &[String], edit_id: Option<u64>) -> AppResult<()> {
     let (schedule, next_run) = schedule_from_cli(&options)?;
     let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
         .ok_or("Сейчас выполняется автообновление. Повторите изменение позже.")?;
+    validate_target_exists(&target)?;
     let mut config = load()?;
     normalize_job_ids(&mut config);
     if let Some(id) = edit_id {

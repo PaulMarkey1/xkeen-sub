@@ -268,13 +268,16 @@ pub(crate) fn remove_cron_entry() -> AppResult<()> {
             return Err(format!("Не удалось прочитать crontab перед удалением: {}", message.trim()).into());
         }
     };
+    if !current.lines().any(|line| line.contains(MARKER)) {
+        return Ok(());
+    }
     let lines: Vec<String> = current.lines()
         .filter(|line| !line.contains(MARKER))
         .map(str::to_owned)
         .collect();
     let mut content = lines.join("\n");
     if !content.is_empty() { content.push('\n'); }
-    let temp = format!("/opt/etc/xkeen-sub/crontab-uninstall.tmp.{}", std::process::id());
+    let temp = format!("/tmp/xkeen-sub-crontab-uninstall.tmp.{}", std::process::id());
     fs::write(&temp, content)?;
     let result = Command::new("crontab").arg(&temp).output();
     let _ = fs::remove_file(&temp);

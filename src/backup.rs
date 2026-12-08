@@ -1014,9 +1014,19 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
 }
 
 fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
-    if is_active_record(record) { warning("Нельзя восстанавливать резервную запись, пока она используется работающим update."); return Ok(()); }
+    if is_active_record(record) {
+        let message = "Нельзя восстанавливать резервную запись, пока она используется работающим update.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
+        return Ok(());
+    }
     let status=read_summary(&record.path.join("log.txt")).get("status").cloned().unwrap_or_default();
-    if status.is_empty() { warning("В журнале полного снимка отсутствует итоговый статус. Восстановление запрещено."); return Ok(()); }
+    if status.is_empty() {
+        let message = "В журнале полного снимка отсутствует итоговый статус. Восстановление запрещено.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
+        return Ok(());
+    }
     validate_full_snapshot(record)?;
     if !confirmed && !confirm(&format!("Восстановить полный снимок {}? Все конфигурации Xray и xkeen-sub будут возвращены к состоянию точки; более поздние файлы будут удалены.",record.id))? {
         warning("Восстановление отменено."); return Ok(());
@@ -1051,19 +1061,25 @@ fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppRe
 
 fn restore_legacy_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
     if is_active_record(record) {
-        warning("Нельзя восстанавливать резервную запись, пока она используется работающим update.");
+        let message = "Нельзя восстанавливать резервную запись, пока она используется работающим update.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
         return Ok(());
     }
     let status = read_summary(&record.path.join("log.txt")).get("status").cloned().unwrap_or_default();
     if status != "РЕЗЕРВНАЯ КОПИЯ СОЗДАНА" && status != "ПОЛНЫЙ БЭКАП СОЗДАН" && status != "УСПЕШНО" {
-        warning("Эта старая запись не содержит подтверждённую резервную копию. Восстановление запрещено.");
+        let message = "Эта старая запись не содержит подтверждённую резервную копию. Восстановление запрещено.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
         return Ok(());
     }
     let log_path = record.path.join("log.txt");
     let mappings = read_file_mappings(&log_path)?;
     let created_paths = read_created_paths(&log_path)?;
     if mappings.is_empty() && created_paths.is_empty() {
-        warning("В старой резервной записи нет файловых операций для восстановления.");
+        let message = "В старой резервной записи нет файловых операций для восстановления.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
         return Ok(());
     }
 
@@ -1140,7 +1156,12 @@ fn delete_all_backups(confirmed: bool) -> AppResult<()> {
         .ok_or("Сейчас выполняется обновление или другая операция. Повторите удаление позже.")?;
     let records=load_records()?;
     if records.is_empty(){info("Точек восстановления для удаления нет.");return Ok(());}
-    if records.iter().any(is_active_record){warning("Нельзя удалить все точки, пока выполняется операция, использующая резервную запись. Повторите после её завершения.");return Ok(());}
+    if records.iter().any(is_active_record) {
+        let message = "Нельзя удалить все точки, пока выполняется операция, использующая резервную запись. Повторите после её завершения.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
+        return Ok(());
+    }
     title("УДАЛЕНИЕ ВСЕХ ТОЧЕК ВОССТАНОВЛЕНИЯ");
     warning("Будут удалены все копии, включая user-backup, первые точки дня и защищённые записи.");
     if !confirmed && !confirm(&format!("Безвозвратно удалить все {} точек восстановления?",records.len()))?{warning("Удаление отменено. Резервные копии не затронуты.");return Ok(());}

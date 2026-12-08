@@ -175,12 +175,6 @@ fn run_inner(
         }
     }).collect());
 
-    // Validate the actual download utility in the same environment used by
-    // subscription downloads. A broken curl/libcurl pair must fail once here,
-    // with diagnostics, instead of producing one opaque error per subscription.
-    crate::subscription_download::check_download_tool()?;
-    backup.event("UPDATE", "Проверка утилиты загрузки подписок пройдена.")?;
-
     let state = prepare_subscriptions(&selected, backup)?;
 
     if state.downloaded == 0 {

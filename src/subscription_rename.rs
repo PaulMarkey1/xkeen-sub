@@ -27,13 +27,17 @@ pub(crate) fn rename_subscription(
     index: usize,
     requested_name: Option<String>,
 ) -> AppResult<()> {
-    if index >= store.subscriptions.len() {
-        return Err("Выбранная подписка больше не существует.".into());
-    }
+    let target_id = store.subscriptions.get(index)
+        .map(|item| item.id.clone())
+        .ok_or("Выбранная подписка больше не существует.")?;
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите переименование позже.")?;
+    *store = crate::subscriptions::load_subscriptions()?;
+    let index = store.subscriptions.iter().position(|item| item.id == target_id)
+        .ok_or_else(|| format!("Подписка {target_id} больше не существует."))?;
 
     let new_name = normalize_name(requested_name)?;
     let old_subscription = &store.subscriptions[index];
-    let target_id = old_subscription.id.clone();
     let target_number = number_from_id(&target_id)
         .ok_or_else(|| format!("Некорректный ID подписки: {target_id}."))?;
     let target_number_usize = usize::try_from(target_number)

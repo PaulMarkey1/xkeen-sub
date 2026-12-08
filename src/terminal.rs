@@ -23,7 +23,8 @@ pub fn menu_item_prefix(number: &str, prefix: &str, message: &str) {
 }
 
 pub fn command_item(command: &str, description: &str) {
-    println!("  {CYAN}{command:<27}{RESET} {description}");
+    println!("  {CYAN}{command}{RESET}");
+    println!("    {description}");
 }
 
 pub fn info(message: &str) {

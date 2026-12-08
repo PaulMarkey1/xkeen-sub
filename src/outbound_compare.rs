@@ -132,12 +132,6 @@ pub fn outbounds_differ_only_by_short_id(
     Ok(without_short_id(&previous) == without_short_id(&current))
 }
 
-/// Extracts every recognized Outbound from a subscription document using
-/// the same duplicate-Tag normalization as the comparison stage.
-pub fn extract_outbounds(bytes: &[u8]) -> AppResult<Vec<TaggedOutbound>> {
-    normalize_document(bytes).map(|(outbounds, _, _)| outbounds)
-}
-
 /// Compares two Outbound objects while ignoring their Tag fields.
 pub fn outbound_parameters_equal(left: &Value, right: &Value) -> bool {
     let mut left = left.clone();

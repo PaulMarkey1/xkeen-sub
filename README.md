@@ -6,6 +6,7 @@ CLI-утилита для управления подписками Xray в XKee
 
 - Добавление, просмотр, редактирование и удаление подписок.
 - Загрузка и разбор подписок в форматах Xray JSON, Base64 и URI-ссылок.
+- Ограничение размера ответа подписки — 10 МБ, чтобы защитить память роутера от чрезмерно больших загрузок.
 - Поддерживаемые протоколы URI: VLESS, VMess, Trojan, Shadowsocks и Hysteria2.
 - Обновление конфигураций Xray с проверкой итоговой конфигурации, резервным копированием и автоматическим откатом при ошибке.
 - Управление резервными копиями.
@@ -34,46 +35,98 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/PaulMarkey1/xkeen-sub/main
 
 ## Команды
 
-| Команда | Назначение |
-|---|---|
-| `xkeen-sub` | Показать справку |
-| `xkeen-sub --version` | Показать версию |
-| `xkeen-sub setup` | Открыть меню подписок |
-| `xkeen-sub balancers` | Открыть меню режимов балансировки |
-| `xkeen-sub node` | Просмотреть текущий узел, сменить подключение и настроить автоматический возврат |
-| `xkeen-sub setup add` | Добавить подписку |
-| `xkeen-sub setup list` | Просмотреть подписки |
-| `xkeen-sub setup edit` | Изменить имя или URL подписки |
-| `xkeen-sub setup del` | Удалить подписку и пересобрать конфигурации |
-| `xkeen-sub update` | Обновить все подписки |
-| `xkeen-sub update subN` | Обновить одну подписку |
-| `xkeen-sub auto-update` | Управлять расписаниями автообновления |
-| `xkeen-sub backup` | Настройки и просмотр резервных копий |
-| `xkeen-sub uxs` | Обновить программу |
-| `xkeen-sub reinstall` | Выбрать и установить другую версию |
-| `xkeen-sub uninstall` | Удалить программу |
-
-Команда `xkeen-sub balancers` показывает текущий режим и позволяет переключиться между Simple и Advanced. Пользовательский режим определяется автоматически, когда конфигурация не соответствует шаблонам Simple и Advanced; для возврата к режиму xkeen-sub выберите один из этих двух режимов. При проверке конфигурации установщик предлагает выбрать Simple или Advanced, если балансировщиков нет. Если найдены пользовательские балансировщики, можно заменить их с резервной копией в `/opt`, без резервной копии либо оставить их и добавить только основной `xkeen-sub-balancer` — в последнем случае правила маршрутизации не меняются. При выборе шаблона Simple или Advanced существующие пользовательские правила, направлявшие трафик через `outboundTag` или `balancerTag`, перенаправляются на основной `xkeen-sub-balancer`; служебные назначения `direct`, `block` и API сохраняются. В Advanced дополнительно проверяются два loopback-правила: они приводятся к нужному порядку в начале `routing.rules`, пользовательские правила сохраняют взаимный порядок. Резервная копия создаётся под исходным именем файла; существующий файл в `/opt` не перезаписывается.
-
-Команда `xkeen-sub node` (также доступна в `xkeen-sub setup` → пункт 7) открывает меню текущего подключения. Можно повторно запросить активный тэг, выбрать подключение из любой подписки (заблокированные узлы не отображаются) или настроить длительность ручного выбора. Для переключения используется `xray api bo` — перезапуск Xray не требуется.
-
-Длительность ручного выбора по умолчанию — 10 минут; доступны 30 минут, 1, 3, 6, 12 и 24 часа, а также режим «до ближайшей перезагрузки Xray или обновления подписок». Для временных вариантов действует самое раннее условие: истечение выбранного времени, обновление подписок или перезагрузка Xray. Возврат к автоматическому выбору выполняется через существующую минутную cron-задачу автообновления; она остаётся включённой на время ручного выбора даже при отсутствии расписаний обновления.
-
-Чёрный список открывается отдельно: `xkeen-sub setup` → пункт 6 → выбрать подписку → выбрать подключение. Он больше не находится в меню редактирования подписки.
-
-### Резервные копии
-
 ```sh
-xkeen-sub backup limit N         # Дневной лимит точек (минимум 5)
-xkeen-sub backup mode auto       # Хранить точки 3 календарных дня
-xkeen-sub backup mode unlimited  # Бессрочное хранение; место контролирует пользователь
-xkeen-sub backup user-backup     # Создать ручную точку полного снимка
-xkeen-sub backup list            # Список резервных копий
-xkeen-sub backup list ID         # Открыть резервную запись
-xkeen-sub backup clear           # Удалить все точки после подтверждения
+# Главное меню: только меню, без выполнения действий
+xkeen-sub setup
+
+# Подписки
+xkeen-sub subscriptions
+xkeen-sub subscriptions list
+xkeen-sub subscriptions add --url 'https://example.com/sub' --name Home
+xkeen-sub subscriptions add --url 'https://example.com/sub' --update-now
+xkeen-sub subscriptions edit --id sub1 --name Travel
+xkeen-sub subscriptions edit --id sub1 --clear-name
+xkeen-sub subscriptions edit --id sub1 --url 'https://example.com/new'
+xkeen-sub subscriptions delete --id sub1 --yes
+
+# Обновление подписок
+xkeen-sub update
+xkeen-sub update sub2
+
+# Чёрный список: в --tags указываются исходные Tag из baseline
+xkeen-sub blacklist list
+xkeen-sub blacklist show --sub sub1
+xkeen-sub blacklist block --sub sub1 --tags 'node-1,node-2'
+xkeen-sub blacklist unblock --sub sub1 --tags 'node-1'
+
+# Текущий узел
+xkeen-sub node status
+xkeen-sub node select --tag 'sub1--node-1'
+xkeen-sub node timeout --seconds 3600
+xkeen-sub node timeout --until-restart
+xkeen-sub node reset
+
+# Режим балансировки. --yes обязателен, так как заменяются правила routing
+xkeen-sub balancers show
+xkeen-sub balancers simple --yes
+xkeen-sub balancers advanced --yes
+
+# Автоматическое обновление
+xkeen-sub auto-update list
+xkeen-sub auto-update add --target all --daily 07:30
+xkeen-sub auto-update add --target sub1 --interval 1,0,0 --first 08:00
+xkeen-sub auto-update add --target all --calendar 2 --time 07:30 --date 2026-12-10
+xkeen-sub auto-update enable --id 1
+xkeen-sub auto-update disable --id 1
+xkeen-sub auto-update delete --id 1
+xkeen-sub auto-update log
+
+# Резервные копии
+xkeen-sub backup
+xkeen-sub backup user-backup --yes
+xkeen-sub backup limit 10
+xkeen-sub backup mode auto
+xkeen-sub backup mode unlimited
+xkeen-sub backup list
+xkeen-sub backup list '08-12-2026--backup1'
+xkeen-sub backup show '08-12-2026--backup1'
+xkeen-sub backup log '08-12-2026--backup1'
+xkeen-sub backup files '08-12-2026--backup1'
+xkeen-sub backup restore '08-12-2026--backup1' --yes
+xkeen-sub backup delete '08-12-2026--backup1' --yes
+xkeen-sub backup clear --yes
+
+# Проверка подключений и обслуживание программы
+xkeen-sub test
+xkeen-sub uxs
+xkeen-sub reinstall --version v0.3.10
+xkeen-sub uninstall --yes
+xkeen-sub uninstall --yes --delete-subscriptions
 ```
 
-Каждая новая точка — полный проверенный снимок конфигураций Xray и xkeen-sub. В автоматическом режиме точки хранятся 3 календарных дня; в пределах этого срока сохраняется не менее 5 завершённых точек за день. Первая точка дня и user-backup защищены от автоматического и индивидуального удаления на этот срок; команда backup clear удаляет их после отдельного подтверждения. В бессрочном режиме автоматическая очистка отключена — пользователь самостоятельно отвечает за свободное место. Старые точки прежнего формата сохраняют совместимость со старым выборочным восстановлением.
+Каждая команда поддерживает собственную справку:
+
+```sh
+xkeen-sub setup --help
+xkeen-sub subscriptions --help
+xkeen-sub blacklist --help
+xkeen-sub node --help
+xkeen-sub balancers --help
+xkeen-sub auto-update --help
+xkeen-sub backup --help
+xkeen-sub update --help
+xkeen-sub test --help
+xkeen-sub uxs --help
+xkeen-sub reinstall --help
+xkeen-sub uninstall --help
+```
+
+Правила CLI:
+- `xkeen-sub setup` только открывает главное меню.
+- `subscriptions`, `blacklist`, `node`, `balancers`, `auto-update` и `backup` без действия открывают соответствующее меню.
+- Если действие указано, все обязательные параметры передаются через командную строку. Неполная команда завершается сообщением об ошибке, а не задаёт неожиданные интерактивные вопросы.
+- Удаление подписки требует `--yes`; переключение режима балансировки требует `--yes`; удаление программы требует `--yes`.
+- `xkeen-sub` или `xkeen-sub --help` показывает краткую справку. Подробные параметры и примеры находятся в справке конкретной команды.
 
 ## Данные
 

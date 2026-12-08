@@ -249,6 +249,45 @@ fn sync_cron(enabled: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// Removes only xkeen-sub's cron line. Used before uninstalling the binary;
+/// user schedules remain on disk and can be re-enabled after reinstall.
+pub(crate) fn remove_cron_entry() -> AppResult<()> {
+    if !crate::system::command_exists("crontab") {
+        return Ok(());
+    }
+    let output = Command::new("crontab").arg("-l").output()?;
+    let current = if output.status.success() {
+        String::from_utf8(output.stdout)?
+    } else {
+        let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        if message.contains("no crontab") || message.contains("нет crontab")
+            || (message.contains("can't open") && message.contains("root"))
+            || message.contains("no such file or directory") {
+            String::new()
+        } else {
+            return Err(format!("Не удалось прочитать crontab перед удалением: {}", message.trim()).into());
+        }
+    };
+    if !current.lines().any(|line| line.contains(MARKER)) {
+        return Ok(());
+    }
+    let lines: Vec<String> = current.lines()
+        .filter(|line| !line.contains(MARKER))
+        .map(str::to_owned)
+        .collect();
+    let mut content = lines.join("\n");
+    if !content.is_empty() { content.push('\n'); }
+    let temp = format!("/tmp/xkeen-sub-crontab-uninstall.tmp.{}", std::process::id());
+    fs::write(&temp, content)?;
+    let result = Command::new("crontab").arg(&temp).output();
+    let _ = fs::remove_file(&temp);
+    let result = result?;
+    if !result.status.success() {
+        return Err(format!("Не удалось удалить задачу xkeen-sub из crontab: {}", String::from_utf8_lossy(&result.stderr).trim()).into());
+    }
+    Ok(())
+}
+
 fn ensure_cron() -> AppResult<()> {
     if !crate::system::command_exists("cron") && !crate::system::command_exists("crond") {
         return Err("Не найден демон cron. Установите пакет cron в Entware.".into());
@@ -305,6 +344,16 @@ fn target_label(target: &Target, subscriptions: &[crate::subscriptions::Subscrip
     }
 }
 
+fn validate_target_exists(target: &Target) -> AppResult<()> {
+    if let Target::Subscription(id) = target {
+        let store = crate::subscriptions::load_subscriptions()?;
+        if !store.subscriptions.iter().any(|subscription| subscription.id == *id) {
+            return Err(format!("Подписка {id} больше не существует.").into());
+        }
+    }
+    Ok(())
+}
+
 fn normalize_job_ids(config: &mut Config) {
     for (index, job) in config.jobs.iter_mut().enumerate() {
         job.id = index as u64 + 1;
@@ -312,10 +361,13 @@ fn normalize_job_ids(config: &mut Config) {
     config.next_id = config.jobs.len() as u64 + 1;
 }
 fn add_job() -> AppResult<()> {
-    let mut config = load()?;
-    normalize_job_ids(&mut config);
     let target = choose_target()?;
     let (schedule, next_run) = read_schedule()?;
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите добавление позже.")?;
+    let mut config = load()?;
+    validate_target_exists(&target)?;
+    normalize_job_ids(&mut config);
     let id = config.next_id;
     config.next_id = id.checked_add(1).ok_or("Исчерпаны номера расписаний.")?;
     config.jobs.push(Job { id, enabled: true, target, schedule, next_run });
@@ -324,23 +376,45 @@ fn add_job() -> AppResult<()> {
     Ok(())
 }
 fn edit_job() -> AppResult<()> {
-    let mut config = load()?;
-    let Some(i) = choose_job(&config)? else { return Ok(()) };
+    let config = load()?;
+    let Some(index) = choose_job(&config)? else { return Ok(()) };
+    let selected = config.jobs[index].clone();
     let target = choose_target()?;
     let (schedule, next_run) = read_schedule()?;
-    config.jobs[i].target = target;
-    config.jobs[i].schedule = schedule;
-    config.jobs[i].next_run = next_run;
-    save(&config)?;
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите изменение позже.")?;
+    let mut latest = load()?;
+    validate_target_exists(&target)?;
+    let Some(job) = latest.jobs.iter_mut().find(|job| job.id == selected.id) else {
+        return Err("Расписание уже удалено. Обновите список и повторите изменение.".into());
+    };
+    if *job != selected {
+        return Err("Параметры расписания изменились. Обновите список и повторите изменение.".into());
+    }
+    job.target = target;
+    job.schedule = schedule;
+    job.next_run = next_run;
+    save(&latest)?;
     success("Расписание изменено.");
     Ok(())
 }
 fn toggle_job() -> AppResult<()> {
-    let mut config = load()?;
-    let Some(i) = choose_job(&config)? else { return Ok(()) };
-    config.jobs[i].enabled = !config.jobs[i].enabled;
-    save(&config)?;
-    success(if config.jobs[i].enabled { "Расписание включено." } else { "Расписание выключено." });
+    let config = load()?;
+    let Some(index) = choose_job(&config)? else { return Ok(()) };
+    let selected = config.jobs[index].clone();
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите изменение позже.")?;
+    let mut latest = load()?;
+    let Some(job) = latest.jobs.iter_mut().find(|job| job.id == selected.id) else {
+        return Err("Расписание уже удалено. Обновите список и повторите изменение.".into());
+    };
+    if *job != selected {
+        return Err("Параметры расписания изменились. Обновите список и повторите изменение.".into());
+    }
+    job.enabled = !job.enabled;
+    let enabled = job.enabled;
+    save(&latest)?;
+    success(if enabled { "Расписание включено." } else { "Расписание выключено." });
     Ok(())
 }
 fn delete_job() -> AppResult<()> {
@@ -656,6 +730,16 @@ mod tests {
     }
 
     #[test]
+    fn edit_job_id_parser_accepts_schedule_parameters() {
+        let args = vec![
+            "--id".to_owned(), "3".to_owned(),
+            "--target".to_owned(), "sub1".to_owned(),
+            "--daily".to_owned(), "07:30".to_owned(),
+        ];
+        assert_eq!(super::parse_edit_job_id(&args).unwrap(), 3);
+    }
+
+    #[test]
     fn interval_keeps_anchor_after_late_execution() {
         let job = Job { id: 1, enabled: true, target: Target::All, schedule: Schedule::Interval { seconds: 21600 }, next_run: ts("2026-11-19 00:00") };
         assert_eq!(show_time(next_occurrence(&job, ts("2026-11-19 06:20")).unwrap()).unwrap(), "2026-11-19 12:00");
@@ -683,4 +767,199 @@ mod tests {
         let job = Job { id: 1, enabled: true, target: Target::All, schedule: Schedule::Interval { seconds: 21600 }, next_run: ts("2026-11-19 06:00") };
         assert_eq!(show_time(next_occurrence(&job, ts("2026-11-19 13:00")).unwrap()).unwrap(), "2026-11-19 18:00");
     }
+}
+
+/// CLI entry point for scheduled-update management. All mutating operations
+/// require explicit arguments and never fall back to interactive prompts.
+pub fn run_command(args: &[String]) -> AppResult<()> {
+    match args {
+        [] => run_menu(),
+        [action] if action == "tick" => tick(),
+        [action] if action == "list" => list_jobs(),
+        [action] if action == "log" => print_log_cli(),
+        [action, rest @ ..] if action == "add" => add_job_cli(rest, None),
+        [action, rest @ ..] if action == "edit" => {
+            let id = parse_edit_job_id(rest)?;
+            add_job_cli(rest, Some(id))
+        }
+        [action, rest @ ..] if action == "enable" || action == "disable" || action == "delete" => {
+            let options = parse_cli_options(rest)?;
+            if let Some(key) = options.keys().find(|key| key.as_str() != "id") {
+                return Err(format!("Для {action} неизвестный параметр --{key}.").into());
+            }
+            let id = required_option(&options, "id")?.parse::<u64>()
+                .map_err(|_| "--id должен быть номером расписания.")?;
+            mutate_job_cli(id, action)
+        }
+        _ => Err("Использование: auto-update [list|log|add|edit|enable|disable|delete|tick]. Для параметров add/edit используйте --help.".into()),
+    }
+}
+
+fn print_log_cli() -> AppResult<()> {
+    match fs::read_to_string(LOG) {
+        Ok(content) if content.trim().is_empty() => info("Журнал пока пуст."),
+        Ok(content) => for line in content.lines() { println!("{line}"); },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => info("Журнал пока пуст."),
+        Err(error) => return Err(format!("Не удалось прочитать журнал автообновления: {error}").into()),
+    }
+    Ok(())
+}
+
+fn parse_cli_options(args: &[String]) -> AppResult<std::collections::BTreeMap<String, String>> {
+    let mut options = std::collections::BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let key = args[index].strip_prefix("--")
+            .ok_or_else(|| format!("Ожидался параметр с --, получено: {}", args[index]))?;
+        if index + 1 >= args.len() || args[index + 1].starts_with("--") {
+            return Err(format!("Для --{key} не указано значение.").into());
+        }
+        if options.insert(key.to_owned(), args[index + 1].clone()).is_some() {
+            return Err(format!("Параметр --{key} указан повторно.").into());
+        }
+        index += 2;
+    }
+    Ok(options)
+}
+
+fn required_option<'a>(options: &'a std::collections::BTreeMap<String, String>, key: &str) -> AppResult<&'a str> {
+    options.get(key).map(String::as_str)
+        .ok_or_else(|| format!("Не указан обязательный параметр --{key}.").into())
+}
+
+fn parse_edit_job_id(args: &[String]) -> AppResult<u64> {
+    let options = parse_cli_options(args)?;
+    required_option(&options, "id")?.parse::<u64>()
+        .map_err(|_| "--id должен быть номером расписания.".into())
+}
+
+fn add_job_cli(args: &[String], edit_id: Option<u64>) -> AppResult<()> {
+    let options = parse_cli_options(args)?;
+    let allowed = if edit_id.is_some() {
+        ["id", "target", "daily", "interval", "first", "calendar", "offset-hours", "offset-minutes", "time", "date"].as_slice()
+    } else {
+        ["target", "daily", "interval", "first", "calendar", "offset-hours", "offset-minutes", "time", "date"].as_slice()
+    };
+    if let Some(key) = options.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("Неизвестный параметр --{key}.").into());
+    }
+    let target_value = required_option(&options, "target")?;
+    let target = if target_value == "all" {
+        Target::All
+    } else {
+        let store = crate::subscriptions::load_subscriptions()?;
+        if !store.subscriptions.iter().any(|sub| sub.id == target_value) {
+            return Err(format!("Подписка {target_value} не найдена.").into());
+        }
+        Target::Subscription(target_value.to_owned())
+    };
+    let (schedule, next_run) = schedule_from_cli(&options)?;
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление. Повторите изменение позже.")?;
+    validate_target_exists(&target)?;
+    let mut config = load()?;
+    normalize_job_ids(&mut config);
+    if let Some(id) = edit_id {
+        let job = config.jobs.iter_mut().find(|job| job.id == id)
+            .ok_or_else(|| format!("Расписание №{id} не найдено."))?;
+        job.target = target;
+        job.schedule = schedule;
+        job.next_run = next_run;
+        save(&config)?;
+        success(&format!("Расписание №{id} изменено."));
+    } else {
+        let id = config.next_id;
+        config.next_id = id.checked_add(1).ok_or("Исчерпаны номера расписаний.")?;
+        config.jobs.push(Job { id, enabled: true, target, schedule, next_run });
+        save(&config)?;
+        success(&format!("Расписание №{id} добавлено и включено."));
+    }
+    Ok(())
+}
+
+fn schedule_from_cli(options: &std::collections::BTreeMap<String, String>) -> AppResult<(Schedule, i64)> {
+    let schedule_flags = ["daily", "interval", "calendar"]
+        .iter().filter(|key| options.contains_key(**key)).count();
+    if schedule_flags != 1 {
+        return Err("Укажите ровно один тип расписания: --daily, --interval или --calendar.".into());
+    }
+    let schedule_keys: &[&str] = if options.contains_key("daily") {
+        &["daily"]
+    } else if options.contains_key("interval") {
+        &["interval", "first"]
+    } else {
+        &["calendar", "time", "date", "offset-hours", "offset-minutes"]
+    };
+    let allowed_schedule_keys = ["daily", "interval", "first", "calendar", "time", "date", "offset-hours", "offset-minutes"];
+    if let Some(key) = options.keys().find(|key| {
+        allowed_schedule_keys.contains(&key.as_str()) && !schedule_keys.contains(&key.as_str())
+    }) {
+        return Err(format!("Параметр --{key} не используется с выбранным типом расписания.").into());
+    }
+    if let Some(time) = options.get("daily") {
+        NaiveTime::parse_from_str(time, "%H:%M")
+            .map_err(|_| "Для --daily используйте формат ЧЧ:ММ, например 07:30.")?;
+        return Ok((Schedule::Daily { time: time.clone() }, next_daily(time, Local::now().timestamp())?));
+    }
+    if let Some(value) = options.get("interval") {
+        let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+        if parts.len() != 3 { return Err("--interval задаётся как ДНИ,ЧАСЫ,МИНУТЫ.".into()); }
+        let days = parts[0].parse::<u64>().map_err(|_| "Некорректное число дней в --interval.")?;
+        let hours = parts[1].parse::<u64>().map_err(|_| "Некорректное число часов в --interval.")?;
+        let minutes = parts[2].parse::<u64>().map_err(|_| "Некорректное число минут в --interval.")?;
+        if hours >= 24 || minutes >= 60 { return Err("В --interval часы должны быть 0–23, минуты — 0–59.".into()); }
+        let seconds = days.checked_mul(86400)
+            .and_then(|v| hours.checked_mul(3600).and_then(|h| v.checked_add(h)))
+            .and_then(|v| minutes.checked_mul(60).and_then(|m| v.checked_add(m)))
+            .ok_or("Интервал слишком велик.")?;
+        if seconds == 0 || seconds > i64::MAX as u64 { return Err("Интервал должен быть больше нуля и не превышать диапазон i64.".into()); }
+        let first = required_option(options, "first")?;
+        NaiveTime::parse_from_str(first, "%H:%M")
+            .map_err(|_| "Для --first используйте формат ЧЧ:ММ.")?;
+        return Ok((Schedule::Interval { seconds }, next_daily(first, Local::now().timestamp())?));
+    }
+
+    let days = required_option(options, "calendar")?.parse::<u32>()
+        .map_err(|_| "--calendar должен содержать количество календарных дней.")?;
+    if days == 0 { return Err("--calendar должен быть не меньше 1.".into()); }
+    let hours = options.get("offset-hours").map(|v| v.parse::<u64>()).transpose()
+        .map_err(|_| "--offset-hours должен быть числом.")?.unwrap_or(0);
+    let minutes = options.get("offset-minutes").map(|v| v.parse::<u64>()).transpose()
+        .map_err(|_| "--offset-minutes должен быть числом.")?.unwrap_or(0);
+    if hours >= 24 || minutes >= 60 { return Err("--offset-hours: 0–23; --offset-minutes: 0–59.".into()); }
+    let time = required_option(options, "time")?.to_owned();
+    let clock = NaiveTime::parse_from_str(&time, "%H:%M")
+        .map_err(|_| "Для --time используйте формат ЧЧ:ММ.")?;
+    let date = NaiveDate::parse_from_str(required_option(options, "date")?, "%Y-%m-%d")
+        .map_err(|_| "Для --date используйте формат ГГГГ-ММ-ДД.")?;
+    let offset_minutes = hours.checked_mul(60).and_then(|value| value.checked_add(minutes))
+        .ok_or("Смещение слишком велико.")?;
+    let offset = i64::try_from(offset_minutes).map_err(|_| "Смещение слишком велико.")?;
+    let first = resolve_local(date.and_time(clock) + chrono::Duration::minutes(offset))?.timestamp();
+    if first <= Local::now().timestamp() { return Err("Дата первого запуска должна быть в будущем.".into()); }
+    Ok((Schedule::Calendar { days, hours, minutes, time }, first))
+}
+
+fn mutate_job_cli(id: u64, action: &str) -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление. Повторите изменение позже.")?;
+    let mut config = load()?;
+    let index = config.jobs.iter().position(|job| job.id == id)
+        .ok_or_else(|| format!("Расписание №{id} не найдено."))?;
+    match action {
+        "enable" => config.jobs[index].enabled = true,
+        "disable" => config.jobs[index].enabled = false,
+        "delete" => {
+            config.jobs.remove(index);
+            normalize_job_ids(&mut config);
+        }
+        _ => return Err("Неизвестное действие с расписанием.".into()),
+    }
+    save(&config)?;
+    success(&match action {
+        "enable" => format!("Расписание №{id} включено."),
+        "disable" => format!("Расписание №{id} выключено."),
+        _ => format!("Расписание №{id} удалено; оставшиеся номера упорядочены."),
+    });
+    Ok(())
 }

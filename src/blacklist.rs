@@ -170,6 +170,7 @@ pub(crate) fn run_for_subscription(store: &SubscriptionStore, index: usize) -> A
             }
         }
 
+        let expected_blacklist = blacklist.clone();
         let mut blocked_count = 0;
         let mut unblocked_count = 0;
         for tag in &selected_tags {
@@ -180,7 +181,7 @@ pub(crate) fn run_for_subscription(store: &SubscriptionStore, index: usize) -> A
             }
         }
 
-        apply_change(store, blacklist.clone())?;
+        apply_change(store, &expected_blacklist, blacklist.clone())?;
         success(&format!(
             "Готово: заблокировано {blocked_count}, разблокировано {unblocked_count}."
         ));
@@ -268,18 +269,32 @@ fn run_blocked_entries_menu(store: &SubscriptionStore) -> AppResult<()> {
                 continue;
             }
         };
+        let expected_blacklist = blacklist.clone();
         blacklist.entries.remove(index);
-        apply_change(store, blacklist)?;
+        apply_change(store, &expected_blacklist, blacklist)?;
         success("Блокировка снята.");
     }
 }
 
-fn apply_change(store: &SubscriptionStore, blacklist: BlacklistStore) -> AppResult<()> {
+fn apply_change(
+    store: &SubscriptionStore,
+    expected_blacklist: &BlacklistStore,
+    blacklist: BlacklistStore,
+) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите изменение чёрного списка позже.")?;
+    let latest_store = crate::subscriptions::load_subscriptions()?;
+    if serde_json::to_vec(store)? != serde_json::to_vec(&latest_store)? {
+        return Err("Список подписок изменился во время выбора. Откройте чёрный список заново и повторите операцию.".into());
+    }
+    if &load()? != expected_blacklist {
+        return Err("Чёрный список изменился параллельно. Откройте его заново и повторите операцию.".into());
+    }
     let mut backup=BackupSession::start("Изменение чёрного списка")?;
-    backup.set_subscriptions(store.subscriptions.iter().map(|s|s.id.clone()).collect());
+    backup.set_subscriptions(latest_store.subscriptions.iter().map(|s|s.id.clone()).collect());
     let result=(|| -> AppResult<()> {
         let mut state=RunState::default();
-        for sub in &store.subscriptions {
+        for sub in &latest_store.subscriptions {
             let _number=number_from_id(&sub.id).ok_or("Некорректный ID подписки.")?;
             let path=baseline_path(sub)?;
             // A saved baseline marks a subscription that has been applied before.
@@ -290,7 +305,7 @@ fn apply_change(store: &SubscriptionStore, blacklist: BlacklistStore) -> AppResu
             let group=parsed.outbounds.into_iter().map(|mut o| { let raw=o["tag"].as_str().unwrap_or("").to_owned(); o["tag"]=Value::String(format!("{}{}",sub.prefix,raw)); o }).collect();
             state.prepared.push(PreparedSubscription{id:sub.id.clone(),outbounds:group});
         }
-        let applied=crate::update_configuration::rebuild_configuration_with_blacklist(&store.subscriptions,&state,&mut backup,store,&blacklist)?;
+        let applied=crate::update_configuration::rebuild_configuration_with_blacklist(&latest_store.subscriptions,&state,&mut backup,&latest_store,&blacklist)?;
         if !applied { return Err("Проверка Xray не пройдена; изменения отменены.".into()); }
         Ok(())
     })();
@@ -369,3 +384,109 @@ mod tests {
             BlacklistEntry{subscription_id:"sub2".into(),tag:"c".into()}]);
     }
 }
+
+/// Prints all blacklist entries without entering the interactive menu.
+pub(crate) fn list_cli() -> AppResult<()> {
+    let store = crate::subscriptions::load_subscriptions()?;
+    let blacklist = load()?;
+    if blacklist.entries.is_empty() {
+        info("Чёрный список пуст.");
+        return Ok(());
+    }
+    for entry in &blacklist.entries {
+        let label = store.subscriptions.iter()
+            .find(|subscription| subscription.id == entry.subscription_id)
+            .map(|subscription| format!("{}{}", subscription.prefix, entry.tag))
+            .unwrap_or_else(|| format!("{}:{}", entry.subscription_id, entry.tag));
+        println!("{label}");
+    }
+    Ok(())
+}
+
+/// Sets the requested tags to a specific blacklist state in one validated transaction.
+pub(crate) fn set_tags_cli(subscription_id: &str, tags: &[String], blocked: bool) -> AppResult<()> {
+    if tags.is_empty() {
+        return Err("Не указаны подключения. Передайте --tags tag1,tag2.".into());
+    }
+    let store = crate::subscriptions::load_subscriptions()?;
+    let sub_index = store.subscriptions.iter().position(|item| item.id == subscription_id)
+        .ok_or_else(|| format!("Подписка {subscription_id} не найдена."))?;
+    let sub = &store.subscriptions[sub_index];
+    let path = baseline_path(sub)?;
+    if !path.is_file() {
+        return Err(format!("Для {subscription_id} отсутствует baseline. Сначала обновите подписку.").into());
+    }
+    let parsed = parse_subscription(&fs::read(&path)?)?;
+    let available: HashSet<String> = parsed.outbounds.iter()
+        .filter_map(|outbound| outbound.get("tag").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let mut selected = HashSet::new();
+    for tag in tags {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Err("Список --tags содержит пустое имя подключения.".into());
+        }
+        if !available.contains(tag) {
+            return Err(format!("Подключение {tag} не найдено в baseline подписки {subscription_id}.").into());
+        }
+        selected.insert(tag.to_owned());
+    }
+
+    let mut blacklist = load()?;
+    let expected_blacklist = blacklist.clone();
+    if blocked && store.subscriptions.len() == 1 {
+        let remaining = available.iter().filter(|tag| {
+            let will_be_blocked = if selected.contains(*tag) { true } else { blacklist.is_blocked(subscription_id, tag) };
+            !will_be_blocked
+        }).count();
+        if remaining == 0 {
+            return Err("Нельзя заблокировать все подключения единственной подписки. Хотя бы одно должно остаться доступным.".into());
+        }
+    }
+
+    let mut changed = 0usize;
+    for tag in selected {
+        let currently_blocked = blacklist.is_blocked(subscription_id, &tag);
+        if blocked && !currently_blocked {
+            blacklist.entries.push(BlacklistEntry { subscription_id: subscription_id.to_owned(), tag });
+            changed += 1;
+        } else if !blocked && currently_blocked {
+            blacklist.entries.retain(|entry| !(entry.subscription_id == subscription_id && entry.tag == tag));
+            changed += 1;
+        }
+    }
+    blacklist.normalize();
+    if changed == 0 {
+        info("Чёрный список уже находится в запрошенном состоянии. Изменений нет.");
+        return Ok(());
+    }
+    apply_change(&store, &expected_blacklist, blacklist)?;
+    success(&format!("{} подключений {}.", changed, if blocked { "заблокировано" } else { "разблокировано" }));
+    Ok(())
+}
+
+/// Shows all baseline connections for one subscription with their blacklist state.
+pub(crate) fn show_subscription_cli(subscription_id: &str) -> AppResult<()> {
+    let store = crate::subscriptions::load_subscriptions()?;
+    let sub = store.subscriptions.iter().find(|item| item.id == subscription_id)
+        .ok_or_else(|| format!("Подписка {subscription_id} не найдена."))?;
+    let path = baseline_path(sub)?;
+    if !path.is_file() {
+        return Err(format!("Для {subscription_id} отсутствует baseline. Сначала обновите подписку.").into());
+    }
+    let parsed = parse_subscription(&fs::read(path)?)?;
+    let blacklist = load()?;
+    title(&format!("ЧЁРНЫЙ СПИСОК — {subscription_id}"));
+    for outbound in parsed.outbounds {
+        let tag = outbound.get("tag").and_then(Value::as_str)
+            .ok_or("В baseline обнаружено подключение без Tag.")?;
+        let state = if blacklist.is_blocked(subscription_id, tag) {
+            format!("{RED}[ЗАБЛОКИРОВАНО]{RESET}")
+        } else {
+            format!("{GREEN}[РАЗРЕШЕНО]{RESET}")
+        };
+        println!("{tag} {state}");
+    }
+    Ok(())
+}
+

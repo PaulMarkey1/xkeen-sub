@@ -17,6 +17,7 @@ const SUBSCRIPTIONS_FILE: &str = "/opt/etc/xkeen-sub/sub.json";
 const BASELINE_DIR: &str = "/opt/etc/xkeen-sub/baseline";
 const USER_ARCHIVE_FILE: &str = "/opt/etc/xkeen-sub/old-user-outbound.json";
 const BLACKLIST_FILE: &str = "/opt/etc/xkeen-sub/blacklist.json";
+const AUTO_UPDATE_FILE: &str = "/opt/etc/xkeen-sub/auto-update.json";
 const SETTINGS_FILE: &str = "/opt/etc/xkeen-sub/backup-settings.json";
 const AUTOMATIC_RETENTION_DAYS: i64 = 3;
 const MIN_DAILY_LIMIT: usize = 5;
@@ -80,27 +81,9 @@ pub(crate) struct BackupSession {
     allow_prune: bool,
     subscriptions: Vec<String>,
     updated_subscriptions: Vec<String>,
-    ephemeral: bool,
 }
 
 impl BackupSession {
-    /// Creates an isolated journal for dry-run operations. It never creates a
-    /// backup record and never captures or changes live configuration files.
-    pub(crate) fn start_ephemeral(reason: &str) -> AppResult<Self> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "xkeen-sub-test-journal-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::create_dir(&path)?;
-        let id = format!("test-{}-{nonce}", std::process::id());
-        let mut session = Self::start_in_directory(reason, id, path)?;
-        session.ephemeral = true;
-        Ok(session)
-    }
-
     pub(crate) fn start(reason: &str) -> AppResult<Self> {
         let session = Self::start_with_suffix(reason, "")?;
         Self::complete_startup_snapshot(session)
@@ -153,7 +136,7 @@ impl BackupSession {
             return Err("Полный снимок неполон: не удалось загрузить индексы файлов и метаданных.".into());
         }
         self.snapshot_complete = true;
-        self.event("SNAPSHOT", &format!("FULL_V1 files={saved}"))?;
+        self.event("SNAPSHOT", &format!("FULL_V2 files={saved}"))?;
         self.event("SNAPSHOT", "Полный снимок рабочих конфигураций Xray и данных подписок создан и проверен.")?;
         Ok(())
     }
@@ -212,7 +195,6 @@ impl BackupSession {
             allow_prune: false,
             subscriptions: Vec::new(),
             updated_subscriptions: Vec::new(),
-            ephemeral: false,
         };
         session.event("UPDATE", "Создана резервная запись. Начато выполнение update.")?;
         session.event("UPDATE", &format!("Причина создания: {reason}"))?;
@@ -246,7 +228,12 @@ impl BackupSession {
         file.flush()?;
         file.sync_all()?;
         if self.id.ends_with("--auto-update") {
-            if let Err(error) = crate::auto_update::log_event(&format!("{level}: {message}")) {
+            let auto_log_message = if level == "SUMMARY" {
+                message.to_owned()
+            } else {
+                format!("{level}: {message}")
+            };
+            if let Err(error) = crate::auto_update::log_event(&auto_log_message) {
                 eprintln!("xkeen-sub auto-update: не удалось записать журнал: {error}");
             }
         }
@@ -255,10 +242,6 @@ impl BackupSession {
 
     pub(crate) fn set_plan_count(&mut self, count: usize) {
         self.planned_files = count;
-    }
-
-    pub(crate) fn backup_files(&mut self, sources: &[BackupSource]) -> AppResult<usize> {
-        self.backup_files_inner(sources, None)
     }
 
     pub(crate) fn backup_files_with_progress(&mut self, sources: &[BackupSource], progress: &mut ProgressBar) -> AppResult<usize> {
@@ -524,18 +507,21 @@ impl BackupSession {
     }
 }
 
-pub fn run() -> AppResult<()> {
-    run_menu().map(|_| ())
-}
-
 pub fn run_command(args: &[String]) -> AppResult<()> {
     match args {
         [] => run_menu().map(|_| ()),
-        [action] if action == "help" => { print_help(); Ok(()) },
+        [action] if action == "help" || action == "--help" => { print_help(); Ok(()) },
         [action] if action == "list" => list_interactive().map(|_| ()),
-        [action] if action == "user-backup" || action == "full" => create_full_backup(),
-        [action] if action == "clear" => delete_all_backups(),
-        [action, id] if action == "list" => show_record_menu(id).map(|_| ()),
+        [action, id] if action == "show" => show_record_cli(id),
+        [action, id] if action == "log" => show_log_cli(id),
+        [action, id] if action == "files" => show_files_cli(id),
+        [action, id, confirm] if action == "restore" && confirm == "--yes" => restore_record_cli(id),
+        [action, id, confirm] if action == "delete" && confirm == "--yes" => delete_record_cli(id),
+        [action] if action == "user-backup" || action == "full" => create_full_backup(false),
+        [action, confirm] if (action == "user-backup" || action == "full") && confirm == "--yes" => create_full_backup(true),
+        [action] if action == "clear" => delete_all_backups(false),
+        [action, confirm] if action == "clear" && confirm == "--yes" => delete_all_backups(true),
+        [action, id] if action == "list" => show_record_cli(id),
         [action, value] if action == "limit" => {
             let limit = usize::try_from(parse_number(value, MIN_DAILY_LIMIT as u64, "дневной лимит")?)
                 .map_err(|_| "Дневной лимит слишком велик.")?;
@@ -554,7 +540,7 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
         }
         _ => {
             print_help();
-            Ok(())
+            Err("Неизвестная команда или неверные параметры backup. Используйте xkeen-sub backup --help.".into())
         }
     }
 }
@@ -579,8 +565,8 @@ fn run_menu() -> AppResult<bool> {
             "1" => change_limit()?,
             "2" => change_mode()?,
             "3" => { if list_interactive()? { return Ok(true); } },
-            "4" => create_full_backup()?,
-            "5" => delete_all_backups()?,
+            "4" => create_full_backup(false)?,
+            "5" => delete_all_backups(false)?,
             "6" => return Ok(false),
             "0" => return Ok(true),
             _ => error("Выберите пункт от 1 до 6 или 0 для выхода."),
@@ -637,14 +623,16 @@ fn change_mode() -> AppResult<()> {
     }
 }
 
-fn create_full_backup() -> AppResult<()> {
+fn create_full_backup(confirmed: bool) -> AppResult<()> {
     title("СОЗДАНИЕ USER-BACKUP");
     info("Будет сохранён снимок рабочих конфигураций Xray, подписок, baseline и пользовательских подключений.");
     info("Служебные файлы программы, настройки хранения и каталоги резервных копий в снимок не входят.");
-    if !confirm("Создать полную резервную копию текущего состояния?")? {
+    if !confirmed && !confirm("Создать полную резервную копию текущего состояния?")? {
         warning("Создание user-backup отменено.");
         return Ok(());
     }
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите создание резервной копии позже.")?;
 
     let mut backup = BackupSession::start_user_backup("Ручная точка восстановления user-backup")?;
     let saved = backup.saved_files;
@@ -712,6 +700,7 @@ fn collect_snapshot_files(output: &mut Vec<BackupSource>, require_xray_root: boo
     collect_optional_backup_file(Path::new(SUBSCRIPTIONS_FILE), "Реестр подписок", output)?;
     collect_optional_backup_file(Path::new(USER_ARCHIVE_FILE), "Архив пользовательских подключений", output)?;
     collect_optional_backup_file(Path::new(BLACKLIST_FILE), "Чёрный список подключений", output)?;
+    collect_optional_backup_file(Path::new(AUTO_UPDATE_FILE), "Расписания автообновления", output)?;
     collect_existing_backup_files(Path::new(BASELINE_DIR), "Baseline подписок", output)?;
     Ok(())
 }
@@ -807,7 +796,7 @@ fn show_record_menu(id: &str) -> AppResult<bool> {
         match read_input("Выберите действие: ")?.as_str() {
             "1" => { if show_log(&record.path.join("log.txt"))? { return Ok(true); } },
             "2" => { if show_files(&record)? { return Ok(true); } },
-            "3" => restore_record(&record)?,
+            "3" => restore_record(&record, false)?,
             "4" => {
                 if is_active_record(&record) {
                     warning("Нельзя удалить резервную запись, пока она используется работающим update.");
@@ -856,20 +845,40 @@ fn show_files(record: &BackupRecord) -> AppResult<bool> {
     Ok(read_input("Enter — назад, 0 — выход: ")?.trim() == "0")
 }
 
-fn restore_record(record: &BackupRecord) -> AppResult<()> {
+fn restore_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите восстановление позже.")?;
+    if !record.path.is_dir() {
+        return Err(format!("Резервная запись {} больше не существует.", record.id).into());
+    }
     let log = record.path.join("log.txt");
-    if read_full_snapshot_file_count(&log).is_some() { restore_full_snapshot_record(record) }
-    else { restore_legacy_record(record) }
+    if read_full_snapshot_file_count(&log).is_some() { restore_full_snapshot_record(record, confirmed) }
+    else { restore_legacy_record(record, confirmed) }
 }
 
 fn read_full_snapshot_file_count(log_path: &Path) -> Option<usize> {
+    read_full_snapshot_version(log_path).and_then(|_| {
+        fs::read_to_string(log_path).ok()?.lines().find_map(|line| {
+            let value = line.split_once("SNAPSHOT: FULL_V1 files=")
+                .or_else(|| line.split_once("SNAPSHOT: FULL_V2 files="))?.1;
+            value.trim().parse::<usize>().ok()
+        })
+    })
+}
+
+fn read_full_snapshot_version(log_path: &Path) -> Option<u8> {
     fs::read_to_string(log_path).ok()?.lines().find_map(|line| {
-        let (_, value) = line.split_once("SNAPSHOT: FULL_V1 files=")?;
-        value.trim().parse::<usize>().ok()
+        if line.contains("SNAPSHOT: FULL_V2 files=") { Some(2) }
+        else if line.contains("SNAPSHOT: FULL_V1 files=") { Some(1) }
+        else { None }
     })
 }
 
 fn is_full_snapshot_path(path: &Path) -> bool {
+    is_full_snapshot_path_for_version(path, 2)
+}
+
+fn is_full_snapshot_path_for_version(path: &Path, version: u8) -> bool {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) { return false; }
     let xray_root = Path::new("/opt/etc/xray/configs");
     let xray_backups = Path::new(XRAY_BACKUP_DIR);
@@ -877,13 +886,16 @@ fn is_full_snapshot_path(path: &Path) -> bool {
         || path == Path::new(SUBSCRIPTIONS_FILE)
         || path == Path::new(USER_ARCHIVE_FILE)
         || path == Path::new(BLACKLIST_FILE)
+        || (version >= 2 && path == Path::new(AUTO_UPDATE_FILE))
         || path.starts_with(Path::new(BASELINE_DIR))
 }
 
 fn validate_full_snapshot(record: &BackupRecord) -> AppResult<Vec<(PathBuf, PathBuf)>> {
     let log = record.path.join("log.txt");
+    let version = read_full_snapshot_version(&log)
+        .ok_or("В записи отсутствует подтверждение полного снимка FULL_V1/FULL_V2.")?;
     let count = read_full_snapshot_file_count(&log)
-        .ok_or("В записи отсутствует подтверждение полного снимка FULL_V1.")?;
+        .ok_or("В записи отсутствует корректное количество файлов полного снимка.")?;
     let mappings = read_file_mappings(&log)?;
     let metadata_map = read_file_metadata_map(&log)?;
     if mappings.len() != count || mappings.is_empty() || metadata_map.len() != count {
@@ -901,7 +913,7 @@ fn validate_full_snapshot(record: &BackupRecord) -> AppResult<Vec<(PathBuf, Path
         }
     }
     for (source, stored) in &mappings {
-        if !is_full_snapshot_path(source) || !sources.insert(source.clone()) {
+        if !is_full_snapshot_path_for_version(source, version) || !sources.insert(source.clone()) {
             return Err(format!("Недопустимый или повторяющийся путь снимка: {}", source.display()).into());
         }
         validate_relative_path(stored)?;
@@ -927,6 +939,8 @@ fn validate_full_snapshot(record: &BackupRecord) -> AppResult<Vec<(PathBuf, Path
 }
 
 fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
+    let version = read_full_snapshot_version(&record.path.join("log.txt"))
+        .ok_or("Не удалось определить версию полного снимка.")?;
     let mappings = validate_full_snapshot(record)?;
     let log = record.path.join("log.txt");
     let metadata_map = read_file_metadata_map(&log)?;
@@ -934,13 +948,17 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
 
     let mut current = Vec::new();
     collect_snapshot_files(&mut current, false)?;
+    // Keep lexical /opt paths: Entware may expose /opt as a symlink, while
+    // collect_snapshot_files has already rejected symlinks below that root.
     let current_paths: BTreeSet<PathBuf> = current.iter()
-        .map(|source| source.path.canonicalize().map_err(|error| format!("Не удалось определить {}: {error}", source.path.display())))
-        .collect::<Result<_, _>>()?;
+        .map(|source| source.path.clone())
+        .collect();
 
     for extra in current_paths.difference(&snapshot_paths) {
-        if !is_full_snapshot_path(extra) {
-            return Err(format!("Недопустимый путь удаления: {}", extra.display()).into());
+        if !is_full_snapshot_path_for_version(extra, version) {
+            // Files introduced after an older snapshot format was created
+            // were never captured by that snapshot and must be preserved.
+            continue;
         }
         fs::remove_file(extra)
             .map_err(|error| format!("Не удалось удалить лишний файл {}: {error}", extra.display()))?;
@@ -971,8 +989,9 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
     let mut check = Vec::new();
     collect_snapshot_files(&mut check, false)?;
     let actual: BTreeSet<PathBuf> = check.iter()
-        .map(|source| source.path.canonicalize().map_err(|error| format!("Не удалось проверить {}: {error}", source.path.display())))
-        .collect::<Result<_, _>>()?;
+        .map(|source| source.path.clone())
+        .filter(|path| is_full_snapshot_path_for_version(path, version))
+        .collect();
     if actual != snapshot_paths {
         return Err("Набор файлов после восстановления не совпадает со снимком.".into());
     }
@@ -994,12 +1013,22 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn restore_full_snapshot_record(record: &BackupRecord) -> AppResult<()> {
-    if is_active_record(record) { warning("Нельзя восстанавливать резервную запись, пока она используется работающим update."); return Ok(()); }
+fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
+    if is_active_record(record) {
+        let message = "Нельзя восстанавливать резервную запись, пока она используется работающим update.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
+        return Ok(());
+    }
     let status=read_summary(&record.path.join("log.txt")).get("status").cloned().unwrap_or_default();
-    if status.is_empty() { warning("В журнале полного снимка отсутствует итоговый статус. Восстановление запрещено."); return Ok(()); }
+    if status.is_empty() {
+        let message = "В журнале полного снимка отсутствует итоговый статус. Восстановление запрещено.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
+        return Ok(());
+    }
     validate_full_snapshot(record)?;
-    if !confirm(&format!("Восстановить полный снимок {}? Все конфигурации Xray и xkeen-sub будут возвращены к состоянию точки; более поздние файлы будут удалены.",record.id))? {
+    if !confirmed && !confirm(&format!("Восстановить полный снимок {}? Все конфигурации Xray и xkeen-sub будут возвращены к состоянию точки; более поздние файлы будут удалены.",record.id))? {
         warning("Восстановление отменено."); return Ok(());
     }
     let mut safety=BackupSession::start("Полный защитный снимок перед восстановлением")?;
@@ -1009,9 +1038,11 @@ fn restore_full_snapshot_record(record: &BackupRecord) -> AppResult<()> {
     if let Err(error)=apply_full_snapshot(record) {
         let rollback=apply_full_snapshot(&safety_record);
         let restart=crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let cron_refresh=crate::auto_update::refresh_cron();
         let msg=rollback.as_ref().map(|_|"успешно".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
-        safety.event("RESTORE",&format!("Ошибка восстановления {}: {error}; откат: {msg}; запуск XKeen: {restart}",record.id))?;
-        return Err(format!("Не удалось восстановить снимок: {error}; откат: {msg}").into());
+        let cron=cron_refresh.as_ref().map(|_|"обновлён".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
+        safety.event("RESTORE",&format!("Ошибка восстановления {}: {error}; откат: {msg}; запуск XKeen: {restart}; cron: {cron}",record.id))?;
+        return Err(format!("Не удалось восстановить снимок: {error}; откат: {msg}; cron: {cron}").into());
     }
     if let Err(error)=crate::update_apply::restart_xkeen_after_restore(&mut safety) {
         let rollback=apply_full_snapshot(&safety_record);
@@ -1019,6 +1050,15 @@ fn restore_full_snapshot_record(record: &BackupRecord) -> AppResult<()> {
         let msg=rollback.as_ref().map(|_|"успешно".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
         safety.event("RESTORE",&format!("Ошибка запуска XKeen: {error}; откат: {msg}; запуск после отката: {restart}"))?;
         return Err(format!("Не удалось запустить XKeen: {error}; откат: {msg}").into());
+    }
+    if let Err(error)=crate::current_connection::clear_after_restore() {
+        let rollback=apply_full_snapshot(&safety_record);
+        let restart=crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let cron_refresh=crate::auto_update::refresh_cron();
+        let msg=rollback.as_ref().map(|_|"успешно".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
+        let cron=cron_refresh.as_ref().map(|_|"обновлён".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
+        safety.event("RESTORE",&format!("Не удалось очистить ручной выбор/обновить cron: {error}; откат: {msg}; запуск после отката: {restart}; cron: {cron}"))?;
+        return Err(format!("Не удалось завершить восстановление: {error}; откат: {msg}; cron: {cron}").into());
     }
     safety.event("RESTORE",&format!("Полный снимок {} восстановлен и проверен.",record.id))?;
     match load_settings().and_then(|settings|prune_records(&settings,safety.id())) {
@@ -1030,25 +1070,31 @@ fn restore_full_snapshot_record(record: &BackupRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
+fn restore_legacy_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
     if is_active_record(record) {
-        warning("Нельзя восстанавливать резервную запись, пока она используется работающим update.");
+        let message = "Нельзя восстанавливать резервную запись, пока она используется работающим update.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
         return Ok(());
     }
     let status = read_summary(&record.path.join("log.txt")).get("status").cloned().unwrap_or_default();
     if status != "РЕЗЕРВНАЯ КОПИЯ СОЗДАНА" && status != "ПОЛНЫЙ БЭКАП СОЗДАН" && status != "УСПЕШНО" {
-        warning("Эта старая запись не содержит подтверждённую резервную копию. Восстановление запрещено.");
+        let message = "Эта старая запись не содержит подтверждённую резервную копию. Восстановление запрещено.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
         return Ok(());
     }
     let log_path = record.path.join("log.txt");
     let mappings = read_file_mappings(&log_path)?;
     let created_paths = read_created_paths(&log_path)?;
     if mappings.is_empty() && created_paths.is_empty() {
-        warning("В старой резервной записи нет файловых операций для восстановления.");
+        let message = "В старой резервной записи нет файловых операций для восстановления.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
         return Ok(());
     }
 
-    if !confirm(&format!(
+    if !confirmed && !confirm(&format!(
         "Восстановить старую резервную запись {}? Будут возвращены {} сохранённых файлов и удалены {} файлов, созданных обновлением.",
         record.id, mappings.len(), created_paths.len()
     ))? {
@@ -1092,15 +1138,18 @@ fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
             }
         }
         crate::update_apply::restart_xkeen_after_restore(&mut safety)?;
+        crate::current_connection::clear_after_restore()?;
         Ok(())
     })();
 
     if let Err(error) = restore_result {
         let rollback = apply_full_snapshot(&safety_record);
         let service_restart = crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let cron_refresh = crate::auto_update::refresh_cron();
         let rollback_text = rollback.as_ref().map(|_| "успешно".to_owned()).unwrap_or_else(|failure| format!("ошибка: {failure}"));
-        safety.event("RESTORE", &format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}; запуск XKeen после отката: {service_restart}"))?;
-        return Err(format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}").into());
+        let cron_text = cron_refresh.as_ref().map(|_| "обновлён".to_owned()).unwrap_or_else(|failure| format!("ошибка: {failure}"));
+        safety.event("RESTORE", &format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}; запуск XKeen после отката: {service_restart}; cron: {cron_text}"))?;
+        return Err(format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}; cron: {cron_text}").into());
     }
 
     safety.event("RESTORE", &format!("Старая резервная запись {} восстановлена; текущая конфигурация проверена.", record.id))?;
@@ -1116,13 +1165,20 @@ fn restore_legacy_record(record: &BackupRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn delete_all_backups() -> AppResult<()> {
+fn delete_all_backups(confirmed: bool) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите удаление позже.")?;
     let records=load_records()?;
     if records.is_empty(){info("Точек восстановления для удаления нет.");return Ok(());}
-    if records.iter().any(is_active_record){warning("Нельзя удалить все точки, пока выполняется операция, использующая резервную запись. Повторите после её завершения.");return Ok(());}
+    if records.iter().any(is_active_record) {
+        let message = "Нельзя удалить все точки, пока выполняется операция, использующая резервную запись. Повторите после её завершения.";
+        if confirmed { return Err(message.into()); }
+        warning(message);
+        return Ok(());
+    }
     title("УДАЛЕНИЕ ВСЕХ ТОЧЕК ВОССТАНОВЛЕНИЯ");
     warning("Будут удалены все копии, включая user-backup, первые точки дня и защищённые записи.");
-    if !confirm(&format!("Безвозвратно удалить все {} точек восстановления?",records.len()))?{warning("Удаление отменено. Резервные копии не затронуты.");return Ok(());}
+    if !confirmed && !confirm(&format!("Безвозвратно удалить все {} точек восстановления?",records.len()))?{warning("Удаление отменено. Резервные копии не затронуты.");return Ok(());}
     let mut removed=0usize;
     for record in records {fs::remove_dir_all(&record.path).map_err(|e|format!("Не удалось удалить {}: {e}",record.id))?;removed+=1;}
     success(&format!("Удалены все точки восстановления: {removed}."));Ok(())
@@ -1158,6 +1214,8 @@ fn load_settings() -> AppResult<BackupSettings> {
 }
 
 fn save_settings(settings: &BackupSettings) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите изменение настроек резервирования позже.")?;
     fs::create_dir_all(Path::new(SETTINGS_FILE).parent().ok_or("Не удалось определить каталог настроек.")?)?;
     let content = serde_json::to_vec_pretty(settings)?;
     let temporary = format!("{SETTINGS_FILE}.tmp");
@@ -1194,10 +1252,14 @@ fn print_help() {
     command_help("backup", "Открыть меню резервирования");
     command_help("backup limit N", "Установить дневной лимит записей (минимум 5)");
     command_help("backup mode auto|unlimited", "Выбрать хранение 3 дня или бессрочное хранение");
-    command_help("backup user-backup", "Создать ручную полную точку восстановления");
-    command_help("backup clear", "Удалить все точки восстановления после подтверждения");
+    command_help("backup user-backup --yes", "Создать ручную полную точку без вопросов");
+    command_help("backup clear --yes", "Удалить все точки после явного подтверждения");
     command_help("backup list", "Просмотреть резервные копии");
-    command_help("backup list ID", "Открыть выбранную резервную запись");
+    command_help("backup show ID", "Показать сведения о записи");
+    command_help("backup log ID", "Показать подробный журнал");
+    command_help("backup files ID", "Показать список файлов");
+    command_help("backup restore ID --yes", "Восстановить запись");
+    command_help("backup delete ID --yes", "Удалить одну запись, если она не защищена");
 }
 
 fn command_help(command: &str, description: &str) {
@@ -1436,8 +1498,13 @@ fn read_file_metadata(log_path: &Path, source: &Path) -> AppResult<Option<FileMe
 }
 
 fn restore_file_atomically(path: &Path, content: &[u8], metadata: FileMetadata) -> AppResult<()> {
+    if path.components().any(|component| matches!(component, Component::ParentDir)) {
+        return Err(format!("Недопустимый путь восстановления: {}", path.display()).into());
+    }
     let parent = path.parent().ok_or("Не удалось определить каталог восстанавливаемого файла.")?;
+    ensure_safe_restore_parent(parent)?;
     fs::create_dir_all(parent)?;
+    ensure_safe_restore_parent(parent)?;
     if let Ok(current) = fs::symlink_metadata(path) {
         if current.file_type().is_symlink() || !current.is_file() {
             return Err(format!("Нельзя восстановить файл поверх небезопасного объекта: {}", path.display()).into());
@@ -1586,7 +1653,7 @@ fn is_active_record(record: &BackupRecord) -> bool {
         return false;
     };
     if Path::new("/proc").is_dir() {
-        Path::new(&format!("/proc/{pid}")).exists()
+        matches!(fs::read_to_string(format!("/proc/{pid}/comm")), Ok(name) if name.trim() == "xkeen-sub")
     } else {
         summary.get("status").map(String::as_str) == Some("ВЫПОЛНЯЕТСЯ")
     }
@@ -1632,8 +1699,23 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{days_from_civil, file_checksum, is_allowed_restore_path, is_full_snapshot_path, parse_mode, parse_record_id, read_full_snapshot_file_count, record_label, validate_relative_path, BackupRecord, BackupSettings, RetentionMode};
+    use super::{days_from_civil, file_checksum, is_allowed_restore_path, is_full_snapshot_path, parse_mode, parse_record_id, read_full_snapshot_file_count, read_full_snapshot_version, is_full_snapshot_path_for_version, record_label, validate_relative_path, BackupRecord, BackupSettings, RetentionMode};
     use std::path::Path;
+
+    #[test]
+    fn full_snapshot_versions_keep_old_scope_and_include_auto_update_in_v2() {
+        let path = std::env::temp_dir().join(format!("xkeen-sub-snapshot-version-{}.log", std::process::id()));
+        std::fs::write(&path, "[2026-12-08 12:00:00] SNAPSHOT: FULL_V1 files=4\n").unwrap();
+        assert_eq!(read_full_snapshot_version(&path), Some(1));
+        assert_eq!(read_full_snapshot_file_count(&path), Some(4));
+        let auto_update = Path::new("/opt/etc/xkeen-sub/auto-update.json");
+        assert!(!is_full_snapshot_path_for_version(auto_update, 1));
+        std::fs::write(&path, "[2026-12-08 12:00:00] SNAPSHOT: FULL_V2 files=5\n").unwrap();
+        assert_eq!(read_full_snapshot_version(&path), Some(2));
+        assert_eq!(read_full_snapshot_file_count(&path), Some(5));
+        assert!(is_full_snapshot_path_for_version(auto_update, 2));
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn recognizes_full_snapshot_marker_in_timestamped_journal_event() {
@@ -1699,6 +1781,7 @@ mod tests {
         assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/baseline/sub1.json")));
         assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/old-user-outbound.json")));
         assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/blacklist.json")));
+        assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/auto-update.json")));
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/backup/record/blacklist.json")));
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xray/configs/backups/04_outbounds.json.auto-backup")));
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/backup/record/file.json")));
@@ -1708,6 +1791,7 @@ mod tests {
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xray/configs/../passwd")));
     }
 
+    #[test]
     fn restore_paths_are_limited_to_update_managed_locations() {
         assert!(is_allowed_restore_path(Path::new("/opt/etc/xray/configs/04_outbounds.json")));
         assert!(is_allowed_restore_path(Path::new("/opt/etc/xkeen-sub/baseline/sub1--Germany.json")));
@@ -1741,10 +1825,85 @@ mod tests {
 }
 
 
-impl Drop for BackupSession {
-    fn drop(&mut self) {
-        if self.ephemeral {
-            let _ = fs::remove_dir_all(&self.path);
+fn show_record_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    let summary = read_summary(&record.path.join("log.txt"));
+    title("РЕЗЕРВНАЯ КОПИЯ");
+    info(&format!("ID: {}", record.id));
+    info(&format!("Дата: {}", record.date));
+    info(&format!("Время: {}", summary.get("time").map(String::as_str).unwrap_or("неизвестно")));
+    info(&format!("Статус: {}", summary.get("status").map(String::as_str).unwrap_or("неизвестно")));
+    info(&format!("Сохранено файлов: {}", summary.get("saved").map(String::as_str).unwrap_or("?")));
+    Ok(())
+}
+
+fn show_log_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    println!("{}", fs::read_to_string(record.path.join("log.txt"))?);
+    Ok(())
+}
+
+fn show_files_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    let log_path = record.path.join("log.txt");
+    let files = read_file_mappings(&log_path)?;
+    let created = read_created_paths(&log_path)?;
+    if files.is_empty() && created.is_empty() {
+        info("В этой резервной записи нет файловых операций.");
+    } else {
+        for (source, stored) in files {
+            info_prefix(&source.display().to_string(), &format!("сохранён в копии как {}.", stored.display()));
+        }
+        for path in created {
+            info_prefix(&path.display().to_string(), "будет удалён при восстановлении — файл создан обновлением.");
         }
     }
+    Ok(())
 }
+
+fn restore_record_cli(id: &str) -> AppResult<()> {
+    let record = find_record(id)?;
+    restore_record(&record, true)
+}
+
+fn delete_record_cli(id: &str) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция. Повторите удаление позже.")?;
+    let record = find_record(id)?;
+    if is_active_record(&record) {
+        return Err("Нельзя удалить резервную запись, пока она используется работающей операцией.".into());
+    }
+    let records = load_records()?;
+    if is_retention_protected(&record, &records)? {
+        return Err("Эта точка защищена в течение трёх дней. Для принудительного удаления используйте backup clear --yes.".into());
+    }
+    fs::remove_dir_all(&record.path)?;
+    success(&format!("Резервная запись {id} удалена."));
+    Ok(())
+}
+
+fn ensure_safe_restore_parent(parent: &Path) -> AppResult<()> {
+    // Entware may expose /opt as a symlink to its mounted storage. Treat the
+    // canonical /opt target as the trusted root, but reject symlinks below it.
+    let opt_root = Path::new("/opt").canonicalize()
+        .map_err(|error| format!("Не удалось определить каталог Entware /opt: {error}"))?;
+    let relative = parent.strip_prefix("/opt")
+        .map_err(|_| format!("Каталог восстановления находится вне /opt: {}", parent.display()))?;
+    let mut current = opt_root;
+    for component in relative.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(format!("Недопустимый компонент каталога восстановления: {}", parent.display()).into());
+        }
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("Небезопасный каталог восстановления: {}", current.display()).into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Не удалось проверить каталог {}: {error}", current.display()).into()),
+        }
+    }
+    Ok(())
+}
+

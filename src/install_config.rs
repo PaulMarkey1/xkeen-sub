@@ -26,6 +26,8 @@ struct ConfigFile {
 }
 
 pub fn run_install_config_check() -> AppResult<()> {
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите проверку установки позже.")?;
     let config_dir = Path::new(CONFIG_DIR);
     if !config_dir.is_dir() {
         return Err(format!("Каталог конфигурации Xray не найден: {}", config_dir.display()).into());
@@ -132,10 +134,13 @@ pub fn run_install_config_check() -> AppResult<()> {
         if !incomplete_advanced.is_empty() {
             info("Найден неполный шаблон Advanced: основной балансировщик и только один из двух дополнительных.");
             for index in &incomplete_advanced {
-                let tags = configs[*index].document["routing"]["balancers"].as_array().unwrap()
-                    .iter().filter_map(|item| item.get("tag").and_then(Value::as_str))
+                let config = configs.get(*index).ok_or("Не найдена конфигурация с неполным Advanced шаблоном.")?;
+                let balancers = config.document.get("routing").and_then(|routing| routing.get("balancers"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("В {} отсутствует корректный массив routing.balancers.", config.name))?;
+                let tags = balancers.iter().filter_map(|item| item.get("tag").and_then(Value::as_str))
                     .collect::<Vec<_>>().join(", ");
-                info(&format!("  {}: {}", configs[*index].name, tags));
+                info(&format!("  {}: {}", config.name, tags));
             }
             warning("Будет установлен полный шаблон Advanced: стандартные балансировщики и правила routing заменят текущие правила в этих файлах.");
             if confirm("Заменить неполный шаблон актуальным шаблоном Advanced? (1 — да, 2 — нет): ")? {
@@ -169,10 +174,13 @@ pub fn run_install_config_check() -> AppResult<()> {
         if !user_balancer_candidates.is_empty() {
             info("Найдены пользовательские балансировщики:");
             for index in &user_balancer_candidates {
-                let balancers = configs[*index].document["routing"]["balancers"].as_array().unwrap();
+                let config = configs.get(*index).ok_or("Не найдена конфигурация с пользовательскими балансировщиками.")?;
+                let balancers = config.document.get("routing").and_then(|routing| routing.get("balancers"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("В {} отсутствует корректный массив routing.balancers.", config.name))?;
                 let tags = balancers.iter().filter_map(|item| item.get("tag").and_then(Value::as_str))
                     .collect::<Vec<_>>().join(", ");
-                info(&format!("  {}: {}", configs[*index].name, if tags.is_empty() { "без Tag".to_owned() } else { tags }));
+                info(&format!("  {}: {}", config.name, if tags.is_empty() { "без Tag".to_owned() } else { tags }));
             }
 
             info("Как поступить с найденными балансировщиками?");
@@ -251,6 +259,10 @@ pub fn run_install_config_check() -> AppResult<()> {
         advanced_owner.is_some() || preserve_loopback_outbounds,
         &mut changed,
     )?;
+
+    // Keep API inbound, API outbound and routing rule consistent. The API
+    // outbound is required for the inboundTag=api -> outboundTag=api rule.
+    ensure_api_components(&mut configs, &mut changed)?;
 
     // Check every top-level Observatory variant in every JSON/JSONC file.
     let mut observatory_locations = Vec::<(usize, String)>::new();
@@ -347,6 +359,25 @@ fn load_configs(config_dir: &Path) -> AppResult<Vec<ConfigFile>> {
 }
 
 /// Creates or replaces the dedicated 00_api config with the xkeen-sub API template.
+fn ensure_api_components(
+    configs: &mut Vec<ConfigFile>,
+    changed: &mut HashSet<usize>,
+) -> AppResult<()> {
+    let mut documents: Vec<(String, Value)> = configs.iter()
+        .map(|config| (config.name.clone(), config.document.clone()))
+        .collect();
+    crate::xray_probe::ensure_api_configuration(&mut documents, 10085)?;
+    for (name, document) in documents {
+        if let Some(index) = configs.iter().position(|config| config.name == name) {
+            if configs[index].document != document {
+                configs[index].document = document;
+                changed.insert(index);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn ensure_api_file(
     configs: &mut Vec<ConfigFile>,
     config_dir: &Path,
@@ -359,7 +390,7 @@ fn ensure_api_file(
         },
         "inbounds": [
             {
-                "protocol": "tunnel",
+                "protocol": "dokodemo-door",
                 "listen": "127.0.0.1",
                 "port": 10085,
                 "settings": { "address": "127.0.0.1" },
@@ -937,12 +968,54 @@ mod tests {
         assert_eq!(configs[0].document, json!({
             "api": {"services":["RoutingService","StatsService"],"tag":"api"},
             "inbounds": [
-                {"protocol":"tunnel","listen":"127.0.0.1","port":10085,
+                {"protocol":"dokodemo-door","listen":"127.0.0.1","port":10085,
                  "settings":{"address":"127.0.0.1"},"tag":"api"},
                 {"protocol":"http","listen":"127.0.0.1","port":10808,"tag":"probe"}
             ]
         }));
         assert!(changed.contains(&0));
+    }
+
+    #[test]
+    fn installer_adds_api_outbound_and_routing_rule() {
+        let dir = std::path::Path::new("/tmp/xkeen-sub-test");
+        let mut configs = vec![
+            super::ConfigFile {
+                path: dir.join("00_api.json"),
+                name: "00_api.json".to_owned(),
+                original: String::new(),
+                document: json!({
+                    "api": {"services":["RoutingService","StatsService"],"tag":"api"},
+                    "inbounds": [{"protocol":"tunnel","listen":"127.0.0.1","port":10085,
+                        "settings":{"address":"127.0.0.1"},"tag":"api"}]
+                }),
+            },
+            super::ConfigFile {
+                path: dir.join("04_outbounds.json"),
+                name: "04_outbounds.json".to_owned(),
+                original: String::new(),
+                document: json!({"outbounds":[
+                    {"tag":"direct","protocol":"freedom"},
+                    {"tag":"block","protocol":"blackhole"}
+                ]}),
+            },
+            super::ConfigFile {
+                path: dir.join("05_routing.json"),
+                name: "05_routing.json".to_owned(),
+                original: String::new(),
+                document: json!({"routing":{"rules":[]}}),
+            },
+        ];
+        let mut changed = std::collections::HashSet::new();
+        super::ensure_api_components(&mut configs, &mut changed).unwrap();
+        assert!(configs[1].document["outbounds"].as_array().unwrap().iter().any(|outbound|
+            outbound["tag"] == "api" && outbound["protocol"] == "freedom"
+        ));
+        assert!(configs[2].document["routing"]["rules"].as_array().unwrap().iter().any(|rule|
+            rule["inboundTag"] == json!(["api"]) && rule["outboundTag"] == "api"
+        ));
+        assert!(changed.contains(&1));
+        assert!(changed.contains(&2));
     }
 
     #[test]
@@ -957,7 +1030,7 @@ mod tests {
         let mut changed = std::collections::HashSet::new();
         super::ensure_api_file(&mut configs, dir, &mut changed).unwrap();
         assert_eq!(configs[0].document["api"]["services"], json!(["RoutingService","StatsService"]));
-        assert_eq!(configs[0].document["inbounds"][0]["protocol"], "tunnel");
+        assert_eq!(configs[0].document["inbounds"][0]["protocol"], "dokodemo-door");
         assert_eq!(configs[0].document["inbounds"][1]["tag"], "probe");
         assert!(configs[0].document.get("custom").is_none());
         assert!(changed.contains(&0));

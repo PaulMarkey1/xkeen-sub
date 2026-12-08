@@ -422,6 +422,18 @@ pub(crate) fn tick() -> AppResult<()> {
     Ok(())
 }
 
+pub(crate) fn reset_cli() -> AppResult<()> {
+    let _update = crate::update_lock::FileLock::acquire(UPDATE_LOCK)?
+        .ok_or("Сейчас выполняется обновление подписок. Повторите сброс после его завершения.")?;
+    reset_after_update()
+}
+
+pub(crate) fn clear_after_restore() -> AppResult<()> {
+    // Xray has just restarted from restored configuration, so any in-memory
+    // API override is gone. Remove its stale timer state and refresh cron.
+    remove_forced_selection()
+}
+
 pub(crate) fn reset_after_update() -> AppResult<()> {
     let Some(mut state) = load_forced_selection()? else {
         return Ok(());
@@ -601,6 +613,7 @@ fn validate_server_address(address: &str) -> AppResult<String> {
 }
 
 fn find_active_balancer(configs: &[Value]) -> AppResult<String> {
+    let managed_mode = detect_current_balancing_mode(configs);
     let mut configured = BTreeSet::new();
     let mut referenced = BTreeSet::new();
 
@@ -619,6 +632,14 @@ fn find_active_balancer(configs: &[Value]) -> AppResult<String> {
                 }
             }
         }
+    }
+
+    if matches!(managed_mode, crate::balancer::BalancingMode::Simple | crate::balancer::BalancingMode::Advanced)
+        && configured.contains(crate::balancer::PROGRAM_BALANCER_TAG)
+    {
+        // Managed Simple and Advanced route all traffic through the primary
+        // selector; reserve/rest balancers are internal fallback stages.
+        return Ok(crate::balancer::PROGRAM_BALANCER_TAG.to_owned());
     }
 
     let active = referenced.intersection(&configured).cloned().collect::<Vec<_>>();
@@ -691,8 +712,30 @@ fn parse_selected_tag(response: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_return_after_seconds, describe_duration, is_xray_proxy_cmdline, parse_selected_tag, same_process, ProcessIdentity};
+    use super::{default_return_after_seconds, describe_duration, find_active_balancer, is_xray_proxy_cmdline, parse_selected_tag, same_process, ProcessIdentity};
     use serde_json::json;
+
+    #[test]
+    fn advanced_manual_selection_uses_primary_balancer_even_with_multiple_rules() {
+        let config = json!({
+            "routing": {
+                "balancers": [
+                    {"tag": "xkeen-sub-balancer"},
+                    {"tag": "xkeen-sub-balancer-rezerve"},
+                    {"tag": "xkeen-sub-rest"}
+                ],
+                "rules": [
+                    {"balancerTag": "xkeen-sub-balancer"},
+                    {"balancerTag": "xkeen-sub-balancer-rezerve"},
+                    {"balancerTag": "xkeen-sub-rest"}
+                ]
+            }
+        });
+        assert_eq!(
+            find_active_balancer(&[config]).unwrap(),
+            "xkeen-sub-balancer"
+        );
+    }
 
     #[test]
     fn selected_tag_uses_strategy_first_target() {
@@ -810,4 +853,48 @@ mod tests {
         assert_eq!(detect_current_balancing_mode(&incomplete), BalancingMode::IncompleteAdvanced);
     }
 
+}
+
+/// Command-line interface for current-node operations.
+pub fn run_command(args: &[String]) -> AppResult<()> {
+    match args {
+        [] => run(),
+        [action] if action == "status" => {
+            if let Err(failure) = tick() {
+                warning(&format!("Не удалось обновить состояние ручного выбора: {failure}"));
+            }
+            show_current();
+            show_forced_status()
+        }
+        [action, flag, value] if action == "select" && flag == "--tag" => {
+            force_target(value)?;
+            success(&format!("Подключение {value} выбрано принудительно."));
+            show_forced_status()
+        }
+        [action] if action == "reset" => {
+            reset_cli()?;
+            success("Принудительный выбор снят. Восстановлен автоматический режим.");
+            Ok(())
+        }
+        [action, flag, value] if action == "timeout" && flag == "--seconds" => {
+            let seconds = value.parse::<u64>()
+                .map_err(|_| "Параметр --seconds должен быть целым числом секунд.")?;
+            if seconds == 0 {
+                return Err("Время возврата должно быть больше нуля. Для режима без таймера используйте --until-restart.".into());
+            }
+            let mut settings = load_settings()?;
+            settings.return_after_seconds = Some(seconds);
+            save_settings(&settings)?;
+            success(&format!("Время ручного выбора установлено: {} секунд.", seconds));
+            Ok(())
+        }
+        [action, flag] if action == "timeout" && flag == "--until-restart" => {
+            let mut settings = load_settings()?;
+            settings.return_after_seconds = None;
+            save_settings(&settings)?;
+            success("Ручной выбор будет действовать до перезагрузки Xray или обновления подписок.");
+            Ok(())
+        }
+        _ => Err("Неверные параметры node. Используйте: node status | select --tag TAG | reset | timeout --seconds N | timeout --until-restart.".into()),
+    }
 }

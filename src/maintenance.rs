@@ -17,6 +17,10 @@ const CONFIG_FILE: &str = "/opt/etc/xkeen-sub/config.json";
 const REPO: &str = "PaulMarkey1/xkeen-sub";
 
 pub fn update() -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите обновление программы позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите обновление программы позже.")?;
     let executable = std::env::current_exe()?;
     let asset = detect_asset()?;
     let current_version = env!("XKEEN_SUB_VERSION");
@@ -197,6 +201,10 @@ pub fn reinstall() -> AppResult<()> {
         }
     };
 
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите переустановку позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите переустановку позже.")?;
     let (tag, _, url) = &choices[selected];
     let temporary = temporary_path(&executable, "reinstall");
     info(&format!("Вы выбрали версию {tag}."));
@@ -231,17 +239,18 @@ pub fn reinstall() -> AppResult<()> {
     }
 
     match binary_version(&temporary) {
-        Some(installed_version) if installed_version != format!("xkeen-sub {tag}") => {
+        Some(installed_version) if !same_release_version(&installed_version, tag) => {
             let _ = fs::remove_file(&temporary);
             return Err(format!(
-                "Версия загруженного бинарного файла не совпадает с выбранным релизом: ожидалась xkeen-sub {tag}, получена {installed_version}. Текущая версия не изменена."
+                "Версия загруженного бинарного файла не совпадает с выбранным релизом: ожидалась {tag}, получена {installed_version}. Текущая версия не изменена."
             ).into());
         }
         Some(installed_version) => {
             info(&format!("Версия загруженной программы проверена: {installed_version}."));
         }
         None => {
-            info(&format!("Номер версии в файле не определился. Выбранный релиз: {tag}."));
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Не удалось определить версию загруженного бинарного файла для релиза {tag}. Текущая версия не изменена.").into());
         }
     }
 
@@ -297,6 +306,12 @@ pub fn uninstall() -> AppResult<()> {
         }
     }
 
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите удаление позже.")?;
+    crate::auto_update::remove_cron_entry()?;
+    remove_if_exists(Path::new("/opt/etc/xkeen-sub/node-state.json"))?;
     if delete_subscriptions {
         remove_if_exists(subscriptions_path)?;
     }
@@ -500,4 +515,97 @@ mod architecture_tests {
         assert_eq!(asset_for_entware_arch("aarch64-k3.10"), Some("xkeen-sub-aarch64"));
         assert_eq!(asset_for_entware_arch("x86_64"), None);
     }
+}
+
+/// Reinstalls an exact release tag without an interactive version picker.
+pub fn reinstall_tag(tag: &str) -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите переустановку позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите переустановку позже.")?;
+    if tag.trim().is_empty() {
+        return Err("Не указан тег релиза.".into());
+    }
+    let executable = std::env::current_exe()?;
+    let asset = detect_asset()?;
+    let releases_file = temporary_path(&executable, "releases-cli");
+    let releases_url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
+    if let Err(error) = download(&releases_url, &releases_file) {
+        let _ = fs::remove_file(&releases_file);
+        return Err(error);
+    }
+    let text = fs::read_to_string(&releases_file)?;
+    let _ = fs::remove_file(&releases_file);
+    let releases: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| "GitHub вернул некорректный список релизов.")?;
+    let releases = releases.as_array().ok_or("GitHub вернул неожиданный формат списка релизов.")?;
+    let release = releases.iter().find(|release| {
+        release.get("tag_name").and_then(serde_json::Value::as_str) == Some(tag)
+    }).ok_or_else(|| format!("Релиз {tag} не найден среди последних 30 релизов."))?;
+    let url = release.get("assets").and_then(serde_json::Value::as_array)
+        .and_then(|assets| assets.iter().find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(asset)))
+        .and_then(|item| item.get("browser_download_url")).and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("В релизе {tag} нет бинарного файла {asset} для архитектуры этого роутера."))?;
+    let temporary = temporary_path(&executable, "reinstall-cli");
+    if let Err(error) = download(url, &temporary) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if !temporary.is_file() || fs::metadata(&temporary)?.len() == 0 {
+        let _ = fs::remove_file(&temporary);
+        return Err("Загруженный файл пуст или отсутствует.".into());
+    }
+    let mut permissions = fs::metadata(&temporary)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&temporary, permissions)?;
+    let check = Command::new(&temporary).arg("--help").output()
+        .map_err(|error| format!("Не удалось запустить загруженную версию {tag}: {error}"))?;
+    if !check.status.success() {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Проверка {tag} не пройдена. Текущая версия не изменена.").into());
+    }
+    match binary_version(&temporary) {
+        Some(version) if same_release_version(&version, tag) => {}
+        Some(version) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Версия бинарного файла {version} не совпадает с тегом {tag}. Текущая версия не изменена.").into());
+        }
+        None => {
+            let _ = fs::remove_file(&temporary);
+            return Err("Не удалось определить версию загруженного бинарного файла.".into());
+        }
+    }
+    fs::rename(&temporary, &executable)?;
+    success(&format!("Установлена версия {tag}."));
+    Ok(())
+}
+
+/// Uninstalls only after an explicit non-interactive confirmation.
+pub fn uninstall_cli(delete_subscriptions: bool, confirmed: bool) -> AppResult<()> {
+    if !confirmed {
+        return Err("Удаление требует явного подтверждения: uninstall --yes [--delete-subscriptions].".into());
+    }
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите удаление позже.")?;
+    crate::auto_update::remove_cron_entry()?;
+    remove_if_exists(Path::new("/opt/etc/xkeen-sub/node-state.json"))?;
+    let executable = std::env::current_exe()?;
+    let subscriptions_path = Path::new(SUBSCRIPTIONS_FILE);
+    let config_path = Path::new(CONFIG_FILE);
+    if delete_subscriptions {
+        remove_if_exists(subscriptions_path)?;
+    }
+    remove_if_exists(config_path)?;
+    if Path::new(CONFIG_DIR).exists() && fs::read_dir(CONFIG_DIR)?.next().is_none() {
+        fs::remove_dir(CONFIG_DIR)?;
+    }
+    remove_if_exists(&executable)?;
+    success(if delete_subscriptions {
+        "Программа удалена вместе с файлом подписок."
+    } else {
+        "Программа удалена. Файл подписок сохранён."
+    });
+    Ok(())
 }

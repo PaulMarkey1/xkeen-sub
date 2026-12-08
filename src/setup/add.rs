@@ -18,12 +18,11 @@ pub fn run() -> AppResult<bool> {
         match read_input("Выберите пункт: ")?.as_str() {
             "1" => {
                 let value = read_input("Введите название для подписки: ")?;
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
+                if value.trim().is_empty() {
                     error("Имя не может быть пустым. Если имя не нужно, выберите «Нет».");
                     continue;
                 }
-                break Some(trimmed.to_owned());
+                break Some(value.trim().to_owned());
             }
             "2" => break None,
             "0" => return Ok(false),
@@ -32,7 +31,6 @@ pub fn run() -> AppResult<bool> {
         }
     };
 
-    let mut subscriptions = load_subscriptions()?;
     let url = loop {
         let value = read_input("Введите URL подписки (0 — отмена): ")?;
         if value.trim() == "0" {
@@ -40,18 +38,7 @@ pub fn run() -> AppResult<bool> {
             return Ok(false);
         }
         match normalize_subscription_url(value.trim()) {
-            Ok(valid_url) => {
-                let already_exists = subscriptions.subscriptions.iter().any(|subscription| {
-                    normalize_subscription_url(subscription.url.trim())
-                        .map(|existing_url| existing_url == valid_url)
-                        .unwrap_or(false)
-                });
-                if already_exists {
-                    error("Такая подписка уже есть в списке. Введите другой URL или 0 для отмены.");
-                    continue;
-                }
-                break valid_url;
-            },
+            Ok(valid_url) => break valid_url,
             Err(reason) => error(&format!(
                 "Ссылка не подошла: {}. Проверьте адрес и попробуйте ещё раз.",
                 reason.add_prompt_message()
@@ -59,29 +46,7 @@ pub fn run() -> AppResult<bool> {
         }
     };
 
-    let next_number = subscriptions.subscriptions.iter()
-        .filter_map(|subscription| number_from_id(&subscription.id))
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .and_then(|number| usize::try_from(number).ok())
-        .ok_or("Не удалось определить следующий номер подписки.")?;
-
-    let identity = SubscriptionIdentity::from_number(
-        next_number,
-        name.as_deref(),
-    );
-
-    subscriptions.subscriptions.push(Subscription {
-        id: identity.id.clone(),
-        name,
-        url,
-        prefix: identity.prefix,
-    });
-
-    save_subscriptions(&subscriptions)?;
-    success("Готово! Подписка добавлена.");
-
+    let id = add_from_cli(name, &url, false)?;
     let update_now = loop {
         title("ОБНОВИТЬ НОВУЮ ПОДПИСКУ?");
         menu_item("1", "Да, обновить только что добавленную подписку");
@@ -94,13 +59,45 @@ pub fn run() -> AppResult<bool> {
     };
 
     if update_now {
-        update::run(Some(&identity.id))?;
+        update::run(Some(&id))?;
     } else {
         warning(&format!(
             "Подписка сохранена, но ещё не обновлена. Запустите «xkeen-sub update {}» вручную или дождитесь автоматического обновления.",
-            identity.id
+            id
         ));
     }
-
     Ok(false)
+}
+
+/// Adds a subscription without prompting. Used by the command-line interface.
+pub fn add_from_cli(name: Option<String>, url: &str, update_now: bool) -> AppResult<String> {
+    let name = name.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let url = normalize_subscription_url(url.trim())
+        .map_err(|reason| format!("Некорректная ссылка подписки: {}", reason.add_prompt_message()))?;
+    let id = {
+        let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+            .ok_or("Сейчас выполняется обновление или другая операция. Повторите добавление позже.")?;
+        let mut store = load_subscriptions()?;
+        if store.subscriptions.iter().any(|item| {
+            normalize_subscription_url(item.url.trim()).map(|existing| existing == url).unwrap_or(false)
+        }) {
+            return Err("Такая подписка уже есть в списке.".into());
+        }
+        let next = store.subscriptions.iter()
+            .filter_map(|item| number_from_id(&item.id))
+            .max().unwrap_or(0)
+            .checked_add(1)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or("Не удалось определить следующий номер подписки.")?;
+        let identity = SubscriptionIdentity::from_number(next, name.as_deref());
+        let id = identity.id.clone();
+        store.subscriptions.push(Subscription { id: id.clone(), name, url, prefix: identity.prefix });
+        save_subscriptions(&store)?;
+        id
+    };
+    success(&format!("Подписка {id} добавлена."));
+    if update_now {
+        update::run(Some(&id))?;
+    }
+    Ok(id)
 }

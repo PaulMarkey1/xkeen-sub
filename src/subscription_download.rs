@@ -13,6 +13,8 @@ type AppResult<T> = Result<T, Box<dyn Error>>;
 const CONNECT_TIMEOUT_SECONDS: &str = "10";
 const TOTAL_TIMEOUT_SECONDS: &str = "30";
 const MAX_REDIRECTS: &str = "5";
+const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+const MAX_SUBSCRIPTION_BYTES_ARG: &str = "10485760";
 
 /// Attempts recovery only after curl reports a dynamic-linker symbol error.
 fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
@@ -55,19 +57,44 @@ fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
         }
 
         let check = run_curl_version();
-        if check.as_ref().map(|output| output.status.success()).unwrap_or(false) {
-            eprintln!("curl снова запускается после обновления {package}.");
-            return Ok(());
+        let versions_after = installed_curl_package_versions();
+        match (check, versions_after) {
+            (Ok(output), Ok(versions)) => {
+                let curl_works = output.status.success();
+                let packages_match = curl_packages_match(&versions);
+                eprintln!(
+                    "Проверка после {package}: curl {}; версии curl/libcurl {}.",
+                    if curl_works { "работает" } else { "не запускается" },
+                    if packages_match { "совпадают" } else { "различаются" }
+                );
+                if curl_works && packages_match {
+                    return Ok(());
+                }
+            }
+            (check, versions) => {
+                eprintln!(
+                    "Не удалось проверить результат обновления {package}: curl={}; версии пакетов={}.",
+                    check.map(|output| command_output_details(&output)).unwrap_or_else(|error| error.to_string()),
+                    versions.err().unwrap_or_else(|| "неизвестно".to_owned())
+                );
+            }
         }
     }
 
     let final_details = run_curl_version()
         .map(|output| command_output_details(&output))
         .unwrap_or_else(|error| error.to_string());
+    let final_versions = installed_curl_package_versions()
+        .map(|versions| format!("curl={}, libcurl={}", versions.get("curl").map(String::as_str).unwrap_or("?"), versions.get("libcurl").map(String::as_str).unwrap_or("?")))
+        .unwrap_or_else(|error| error);
     Err(format!(
-        "Не удалось восстановить curl после последовательной проверки пакетов libcurl и curl.\nИсходная ошибка: {initial_details}\nПоследняя ошибка: {final_details}\nДиагностика:\n{}",
+        "Не удалось восстановить curl после последовательной проверки пакетов libcurl и curl.\nИсходная ошибка: {initial_details}\nПоследняя ошибка: {final_details}\nВерсии пакетов: {final_versions}\nДиагностика:\n{}",
         collect_curl_diagnostics()
     ))
+}
+
+fn curl_packages_match(versions: &std::collections::BTreeMap<String, String>) -> bool {
+    matches!((versions.get("curl"), versions.get("libcurl")), (Some(curl), Some(libcurl)) if curl == libcurl)
 }
 
 fn installed_curl_package_versions() -> Result<std::collections::BTreeMap<String, String>, String> {
@@ -180,11 +207,21 @@ pub fn download_subscription(subscription: &Subscription) -> AppResult<Vec<u8>> 
         return Err(message.into());
     }
 
+    validate_response_size(output.stdout.len(), &subscription.id)?;
     if output.stdout.is_empty() {
         return Err(format!("Подписка {} вернула пустой ответ.", subscription.id).into());
     }
 
     Ok(output.stdout)
+}
+
+fn validate_response_size(size: usize, subscription_id: &str) -> AppResult<()> {
+    if size > MAX_SUBSCRIPTION_BYTES {
+        return Err(format!(
+            "Подписка {subscription_id} вернула слишком большой ответ ({size} байт; предел {MAX_SUBSCRIPTION_BYTES} байт)."
+        ).into());
+    }
+    Ok(())
 }
 
 fn run_curl(url: &str) -> std::io::Result<Output> {
@@ -200,6 +237,8 @@ fn run_curl(url: &str) -> std::io::Result<Output> {
             TOTAL_TIMEOUT_SECONDS,
             "--max-redirs",
             MAX_REDIRECTS,
+            "--max-filesize",
+            MAX_SUBSCRIPTION_BYTES_ARG,
             url,
         ])
         .output()
@@ -212,6 +251,7 @@ fn run_wget(url: &str) -> std::io::Result<Output> {
             "--output-document=-",
             "--timeout=30",
             "--tries=1",
+            "--quota=10m",
             url,
         ])
         .output()
@@ -223,6 +263,27 @@ fn run_wget(url: &str) -> std::io::Result<Output> {
 mod curl_recovery_detection_tests {
     use super::is_dynamic_symbol_error;
     use std::process::Command;
+
+    #[test]
+    fn rejects_subscription_response_above_memory_limit() {
+        assert!(super::validate_response_size(super::MAX_SUBSCRIPTION_BYTES, "sub1").is_ok());
+        assert!(super::validate_response_size(super::MAX_SUBSCRIPTION_BYTES + 1, "sub1").is_err());
+    }
+
+    #[test]
+    fn package_versions_must_match_after_recovery() {
+        let matching = std::collections::BTreeMap::from([
+            ("curl".to_owned(), "8.23.0-1".to_owned()),
+            ("libcurl".to_owned(), "8.23.0-1".to_owned()),
+        ]);
+        assert!(super::curl_packages_match(&matching));
+
+        let mismatched = std::collections::BTreeMap::from([
+            ("curl".to_owned(), "8.23.0-1".to_owned()),
+            ("libcurl".to_owned(), "8.15.0-1".to_owned()),
+        ]);
+        assert!(!super::curl_packages_match(&mismatched));
+    }
 
     #[test]
     fn recognizes_only_dynamic_linker_symbol_errors() {

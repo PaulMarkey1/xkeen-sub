@@ -39,7 +39,10 @@ struct StagingDirectory {
 
 impl StagingDirectory {
     fn create() -> AppResult<Self> {
-        let root = PathBuf::from(STAGING_ROOT);
+        // A unique directory prevents a crash-leftover staging folder from
+        // permanently blocking every subsequent update.
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = PathBuf::from(format!("{STAGING_ROOT}-{}-{nonce}", std::process::id()));
         fs::create_dir(&root).map_err(|error| {
             format!("Не удалось создать staging-каталог {} (он уже может существовать): {error}", root.display())
         })?;
@@ -298,6 +301,30 @@ fn staging_folder(category: &str) -> AppResult<&'static str> {
     }
 }
 
+fn ensure_safe_parent_chain(parent: &Path) -> AppResult<()> {
+    // /opt itself may be a mount symlink on Entware; descendants must be real directories.
+    let opt_root = Path::new("/opt").canonicalize()
+        .map_err(|error| format!("Не удалось определить каталог Entware /opt: {error}"))?;
+    let relative = parent.strip_prefix("/opt")
+        .map_err(|_| format!("Каталог назначения находится вне /opt: {}", parent.display()))?;
+    let mut current = opt_root;
+    for component in relative.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(format!("Недопустимый компонент каталога назначения: {}", parent.display()).into());
+        }
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("Небезопасный родительский каталог назначения: {}", current.display()).into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Не удалось проверить каталог {}: {error}", current.display()).into()),
+        }
+    }
+    Ok(())
+}
+
 fn target_matches_category(category: &str, path: &Path) -> bool {
     match category {
         "Конфигурация Xray" => path.starts_with(CONFIG_ROOT),
@@ -330,6 +357,7 @@ fn validate_target(operation: &PlannedFileOperation) -> AppResult<()> {
         Err(error) => return Err(format!("Не удалось проверить целевой путь {}: {error}", path.display()).into()),
     }
     let parent = path.parent().ok_or("У целевого файла отсутствует родительский каталог.")?;
+    ensure_safe_parent_chain(parent)?;
     match fs::symlink_metadata(parent) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(format!("Каталог назначения является небезопасным объектом: {}", parent.display()).into());

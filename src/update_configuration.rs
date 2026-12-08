@@ -7,7 +7,6 @@ use serde_json::Value;
 use crate::backup::{BackupSession, BackupSource};
 use crate::blacklist::BlacklistStore;
 use crate::balancer::{prepare_balancers, BalancerCase, BalancerPreparation, PROGRAM_BALANCER_TAG};
-use crate::observatory::prepare_observatory_with_interval;
 use crate::subscriptions::{Subscription, SubscriptionStore};
 use crate::terminal::{error, info, success, title, warning, ProgressBar};
 use crate::update_state::{PreparedSubscription, RunState};
@@ -43,7 +42,10 @@ pub(crate) fn update_configuration(
     state: &RunState,
     backup: &mut BackupSession,
 ) -> AppResult<()> {
-    update_configuration_with_mode(subscriptions, state, backup, false, None, None).map(|_| ())
+    match update_configuration_with_mode(subscriptions, state, backup, false, None, None)? {
+        true => Ok(()),
+        false => Err("Итоговая конфигурация Xray не прошла проверку. Изменения не применены.".into()),
+    }
 }
 
 pub(crate) fn update_configuration_with_blacklist(
@@ -52,7 +54,10 @@ pub(crate) fn update_configuration_with_blacklist(
     backup: &mut BackupSession,
     blacklist: &BlacklistStore,
 ) -> AppResult<()> {
-    update_configuration_with_mode(subscriptions, state, backup, false, None, Some(blacklist)).map(|_| ())
+    match update_configuration_with_mode(subscriptions, state, backup, false, None, Some(blacklist))? {
+        true => Ok(()),
+        false => Err("Итоговая конфигурация Xray не прошла проверку. Изменения не применены.".into()),
+    }
 }
 
 /// Rebuilds every subscription-managed outbound group from baseline snapshots.
@@ -89,16 +94,6 @@ fn update_configuration_with_mode(
 }
 
 /// Builds the same in-memory configuration as update, but deliberately
-/// returns it before planning or applying any filesystem operations.
-pub(crate) fn prepare_configuration_for_test(
-    subscriptions: &[Subscription],
-    state: &RunState,
-    backup: &mut BackupSession,
-    blacklist: &BlacklistStore,
-) -> AppResult<PreparedConfiguration> {
-    prepare_configuration(subscriptions, state, backup, false, Some(blacklist))
-}
-
 fn prepare_configuration(
     subscriptions: &[Subscription],
     state: &RunState,
@@ -245,6 +240,7 @@ fn prepare_configuration(
             observatory_tags = vec![main_tag.clone(), reserve_tag.clone(), rest_tag.clone()];
             observatory_tags.dedup();
             advanced_selectors_applied = true;
+            let mut selector_summary = Vec::new();
             for (tag, label, new_value) in [
                 (crate::balancer::PROGRAM_BALANCER_TAG, "Основной", main_tag.as_str()),
                 ("xkeen-sub-balancer-rezerve", "Резервный", reserve_tag.as_str()),
@@ -252,8 +248,13 @@ fn prepare_configuration(
             ] {
                 let previous = previous_selectors.get(tag).cloned().unwrap_or_else(|| "не назначен".to_owned());
                 let change = if previous == new_value { "без замены".to_owned() } else { format!("{previous} → {new_value}") };
+                selector_summary.push(format!("{label}: {change}"));
                 backup.event("BALANCER", &format!("{label} балансировщик ({tag}): {change}."))?;
             }
+            backup.event("SUMMARY", &format!(
+                "ИТОГ: Advanced — {}.",
+                selector_summary.join("; ")
+            ))?;
             backup.event("BALANCER", &format!(
                 "Advanced: speed test завершён. Назначены основной {}; резервный {}; третий {}. Не занятые позиции заполнены freedom.",
                 main_tag, reserve_tag, rest_tag
@@ -283,9 +284,12 @@ fn prepare_configuration(
     if !advanced_mode || advanced_selectors_applied {
         let mut obs_docs: Vec<(String, Value)> =
             docs.iter().map(|doc| (doc.file_name.clone(), doc.value.clone())).collect();
-        let observatory_interval = if advanced_mode { Some("10s") } else { None };
-        obs_updates =
-            prepare_observatory_with_interval(&mut obs_docs, &observatory_tags, observatory_interval)?;
+        let default_observatory_interval = if advanced_mode { "10s" } else { "60s" };
+        obs_updates = crate::observatory::prepare_observatory_preserving_interval(
+            &mut obs_docs,
+            &observatory_tags,
+            default_observatory_interval,
+        )?;
         for (name, value) in obs_docs {
             if let Some(index) = docs.iter().position(|doc| doc.file_name == name) {
                 docs[index].value = value;

@@ -448,3 +448,29 @@ pub(crate) fn set_tags_cli(subscription_id: &str, tags: &[String], blocked: bool
     success(&format!("{} подключений {}.", changed, if blocked { "заблокировано" } else { "разблокировано" }));
     Ok(())
 }
+
+/// Shows all baseline connections for one subscription with their blacklist state.
+pub(crate) fn show_subscription_cli(subscription_id: &str) -> AppResult<()> {
+    let store = crate::subscriptions::load_subscriptions()?;
+    let sub = store.subscriptions.iter().find(|item| item.id == subscription_id)
+        .ok_or_else(|| format!("Подписка {subscription_id} не найдена."))?;
+    let path = baseline_path(sub)?;
+    if !path.is_file() {
+        return Err(format!("Для {subscription_id} отсутствует baseline. Сначала обновите подписку.").into());
+    }
+    let parsed = parse_subscription(&fs::read(path)?)?;
+    let blacklist = load()?;
+    title(&format!("ЧЁРНЫЙ СПИСОК — {subscription_id}"));
+    for outbound in parsed.outbounds {
+        let tag = outbound.get("tag").and_then(Value::as_str)
+            .ok_or("В baseline обнаружено подключение без Tag.")?;
+        let state = if blacklist.is_blocked(subscription_id, tag) {
+            format!("{RED}[ЗАБЛОКИРОВАНО]{RESET}")
+        } else {
+            format!("{GREEN}[РАЗРЕШЕНО]{RESET}")
+        };
+        println!("{tag} {state}");
+    }
+    Ok(())
+}
+

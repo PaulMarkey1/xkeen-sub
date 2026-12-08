@@ -390,7 +390,7 @@ fn ensure_api_file(
         },
         "inbounds": [
             {
-                "protocol": "tunnel",
+                "protocol": "dokodemo-door",
                 "listen": "127.0.0.1",
                 "port": 10085,
                 "settings": { "address": "127.0.0.1" },
@@ -968,7 +968,7 @@ mod tests {
         assert_eq!(configs[0].document, json!({
             "api": {"services":["RoutingService","StatsService"],"tag":"api"},
             "inbounds": [
-                {"protocol":"tunnel","listen":"127.0.0.1","port":10085,
+                {"protocol":"dokodemo-door","listen":"127.0.0.1","port":10085,
                  "settings":{"address":"127.0.0.1"},"tag":"api"},
                 {"protocol":"http","listen":"127.0.0.1","port":10808,"tag":"probe"}
             ]
@@ -1030,7 +1030,7 @@ mod tests {
         let mut changed = std::collections::HashSet::new();
         super::ensure_api_file(&mut configs, dir, &mut changed).unwrap();
         assert_eq!(configs[0].document["api"]["services"], json!(["RoutingService","StatsService"]));
-        assert_eq!(configs[0].document["inbounds"][0]["protocol"], "tunnel");
+        assert_eq!(configs[0].document["inbounds"][0]["protocol"], "dokodemo-door");
         assert_eq!(configs[0].document["inbounds"][1]["tag"], "probe");
         assert!(configs[0].document.get("custom").is_none());
         assert!(changed.contains(&0));

@@ -684,3 +684,167 @@ mod tests {
         assert_eq!(show_time(next_occurrence(&job, ts("2026-11-19 13:00")).unwrap()).unwrap(), "2026-11-19 18:00");
     }
 }
+
+/// CLI entry point for scheduled-update management. All mutating operations
+/// require explicit arguments and never fall back to interactive prompts.
+pub fn run_command(args: &[String]) -> AppResult<()> {
+    match args {
+        [] => run_menu(),
+        [action] if action == "tick" => tick(),
+        [action] if action == "list" => list_jobs(),
+        [action] if action == "log" => print_log_cli(),
+        [action, rest @ ..] if action == "add" => add_job_cli(rest, None),
+        [action, rest @ ..] if action == "edit" => {
+            let options = parse_cli_options(rest)?;
+            let id = required_option(&options, "id")?.parse::<u64>()
+                .map_err(|_| "--id должен быть номером расписания.")?;
+            add_job_cli(rest, Some(id))
+        }
+        [action, rest @ ..] if action == "enable" || action == "disable" || action == "delete" => {
+            let options = parse_cli_options(rest)?;
+            let id = required_option(&options, "id")?.parse::<u64>()
+                .map_err(|_| "--id должен быть номером расписания.")?;
+            mutate_job_cli(id, action)
+        }
+        _ => Err("Использование: auto-update [list|log|add|edit|enable|disable|delete|tick]. Для параметров add/edit используйте --help.".into()),
+    }
+}
+
+fn print_log_cli() -> AppResult<()> {
+    match fs::read_to_string(LOG) {
+        Ok(content) if content.trim().is_empty() => info("Журнал пока пуст."),
+        Ok(content) => for line in content.lines() { println!("{line}"); },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => info("Журнал пока пуст."),
+        Err(error) => return Err(format!("Не удалось прочитать журнал автообновления: {error}").into()),
+    }
+    Ok(())
+}
+
+fn parse_cli_options(args: &[String]) -> AppResult<std::collections::BTreeMap<String, String>> {
+    let mut options = std::collections::BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let key = args[index].strip_prefix("--")
+            .ok_or_else(|| format!("Ожидался параметр с --, получено: {}", args[index]))?;
+        if index + 1 >= args.len() || args[index + 1].starts_with("--") {
+            return Err(format!("Для --{key} не указано значение.").into());
+        }
+        if options.insert(key.to_owned(), args[index + 1].clone()).is_some() {
+            return Err(format!("Параметр --{key} указан повторно.").into());
+        }
+        index += 2;
+    }
+    Ok(options)
+}
+
+fn required_option<'a>(options: &'a std::collections::BTreeMap<String, String>, key: &str) -> AppResult<&'a str> {
+    options.get(key).map(String::as_str)
+        .ok_or_else(|| format!("Не указан обязательный параметр --{key}.").into())
+}
+
+fn add_job_cli(args: &[String], edit_id: Option<u64>) -> AppResult<()> {
+    let options = parse_cli_options(args)?;
+    let target_value = required_option(&options, "target")?;
+    let target = if target_value == "all" {
+        Target::All
+    } else {
+        let store = crate::subscriptions::load_subscriptions()?;
+        if !store.subscriptions.iter().any(|sub| sub.id == target_value) {
+            return Err(format!("Подписка {target_value} не найдена.").into());
+        }
+        Target::Subscription(target_value.to_owned())
+    };
+    let (schedule, next_run) = schedule_from_cli(&options)?;
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление. Повторите изменение позже.")?;
+    let mut config = load()?;
+    normalize_job_ids(&mut config);
+    if let Some(id) = edit_id {
+        let job = config.jobs.iter_mut().find(|job| job.id == id)
+            .ok_or_else(|| format!("Расписание №{id} не найдено."))?;
+        job.target = target;
+        job.schedule = schedule;
+        job.next_run = next_run;
+        save(&config)?;
+        success(&format!("Расписание №{id} изменено."));
+    } else {
+        let id = config.next_id;
+        config.next_id = id.checked_add(1).ok_or("Исчерпаны номера расписаний.")?;
+        config.jobs.push(Job { id, enabled: true, target, schedule, next_run });
+        save(&config)?;
+        success(&format!("Расписание №{id} добавлено и включено."));
+    }
+    Ok(())
+}
+
+fn schedule_from_cli(options: &std::collections::BTreeMap<String, String>) -> AppResult<(Schedule, i64)> {
+    let schedule_flags = ["daily", "interval", "calendar"]
+        .iter().filter(|key| options.contains_key(**key)).count();
+    if schedule_flags != 1 {
+        return Err("Укажите ровно один тип расписания: --daily, --interval или --calendar.".into());
+    }
+    if let Some(time) = options.get("daily") {
+        NaiveTime::parse_from_str(time, "%H:%M")
+            .map_err(|_| "Для --daily используйте формат ЧЧ:ММ, например 07:30.")?;
+        return Ok((Schedule::Daily { time: time.clone() }, next_daily(time, Local::now().timestamp())?));
+    }
+    if let Some(value) = options.get("interval") {
+        let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+        if parts.len() != 3 { return Err("--interval задаётся как ДНИ,ЧАСЫ,МИНУТЫ.".into()); }
+        let days = parts[0].parse::<u64>().map_err(|_| "Некорректное число дней в --interval.")?;
+        let hours = parts[1].parse::<u64>().map_err(|_| "Некорректное число часов в --interval.")?;
+        let minutes = parts[2].parse::<u64>().map_err(|_| "Некорректное число минут в --interval.")?;
+        if hours >= 24 || minutes >= 60 { return Err("В --interval часы должны быть 0–23, минуты — 0–59.".into()); }
+        let seconds = days.checked_mul(86400)
+            .and_then(|v| hours.checked_mul(3600).and_then(|h| v.checked_add(h)))
+            .and_then(|v| minutes.checked_mul(60).and_then(|m| v.checked_add(m)))
+            .ok_or("Интервал слишком велик.")?;
+        if seconds == 0 || seconds > i64::MAX as u64 { return Err("Интервал должен быть больше нуля и не превышать диапазон i64.".into()); }
+        let first = required_option(options, "first")?;
+        NaiveTime::parse_from_str(first, "%H:%M")
+            .map_err(|_| "Для --first используйте формат ЧЧ:ММ.")?;
+        return Ok((Schedule::Interval { seconds }, next_daily(first, Local::now().timestamp())?));
+    }
+
+    let days = required_option(options, "calendar")?.parse::<u32>()
+        .map_err(|_| "--calendar должен содержать количество календарных дней.")?;
+    if days == 0 { return Err("--calendar должен быть не меньше 1.".into()); }
+    let hours = options.get("offset-hours").map(|v| v.parse::<u64>()).transpose()
+        .map_err(|_| "--offset-hours должен быть числом.")?.unwrap_or(0);
+    let minutes = options.get("offset-minutes").map(|v| v.parse::<u64>()).transpose()
+        .map_err(|_| "--offset-minutes должен быть числом.")?.unwrap_or(0);
+    if hours >= 24 || minutes >= 60 { return Err("--offset-hours: 0–23; --offset-minutes: 0–59.".into()); }
+    let time = required_option(options, "time")?.to_owned();
+    let clock = NaiveTime::parse_from_str(&time, "%H:%M")
+        .map_err(|_| "Для --time используйте формат ЧЧ:ММ.")?;
+    let date = NaiveDate::parse_from_str(required_option(options, "date")?, "%Y-%m-%d")
+        .map_err(|_| "Для --date используйте формат ГГГГ-ММ-ДД.")?;
+    let offset = i64::try_from(hours * 60 + minutes).map_err(|_| "Смещение слишком велико.")?;
+    let first = resolve_local(date.and_time(clock) + chrono::Duration::minutes(offset))?.timestamp();
+    if first <= Local::now().timestamp() { return Err("Дата первого запуска должна быть в будущем.".into()); }
+    Ok((Schedule::Calendar { days, hours, minutes, time }, first))
+}
+
+fn mutate_job_cli(id: u64, action: &str) -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление. Повторите изменение позже.")?;
+    let mut config = load()?;
+    let index = config.jobs.iter().position(|job| job.id == id)
+        .ok_or_else(|| format!("Расписание №{id} не найдено."))?;
+    match action {
+        "enable" => config.jobs[index].enabled = true,
+        "disable" => config.jobs[index].enabled = false,
+        "delete" => {
+            config.jobs.remove(index);
+            normalize_job_ids(&mut config);
+        }
+        _ => return Err("Неизвестное действие с расписанием.".into()),
+    }
+    save(&config)?;
+    success(&match action {
+        "enable" => format!("Расписание №{id} включено."),
+        "disable" => format!("Расписание №{id} выключено."),
+        _ => format!("Расписание №{id} удалено; оставшиеся номера упорядочены."),
+    });
+    Ok(())
+}

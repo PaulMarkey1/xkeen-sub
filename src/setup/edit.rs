@@ -182,6 +182,9 @@ pub fn edit_by_id(id: &str, name: Option<Option<String>>, url: Option<&str>) -> 
     } else if let Some(value) = url {
         let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
             .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите изменение позже.")?;
+        store = load_subscriptions()?;
+        let index = store.subscriptions.iter().position(|item| item.id == id)
+            .ok_or_else(|| format!("Подписка {id} больше не существует."))?;
         let normalized = crate::subscription_url::normalize_subscription_url(value.trim())
             .map_err(|reason| format!("Некорректная ссылка подписки: {}", reason.add_prompt_message()))?;
         if store.subscriptions.iter().enumerate().any(|(other_index, item)| {

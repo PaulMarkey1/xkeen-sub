@@ -26,6 +26,8 @@ struct ConfigFile {
 }
 
 pub fn run_install_config_check() -> AppResult<()> {
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите проверку установки позже.")?;
     let config_dir = Path::new(CONFIG_DIR);
     if !config_dir.is_dir() {
         return Err(format!("Каталог конфигурации Xray не найден: {}", config_dir.display()).into());

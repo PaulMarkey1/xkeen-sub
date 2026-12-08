@@ -19,15 +19,15 @@ fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
     let initial_details = command_output_details(initial);
     let versions = installed_curl_package_versions()?;
     let curl_version = versions.get("curl").ok_or_else(|| {
-        format!("Не удалось определить установленную версию пакета curl.\\n{initial_details}")
+        format!("Не удалось определить установленную версию пакета curl.\n{initial_details}")
     })?;
     let libcurl_version = versions.get("libcurl").ok_or_else(|| {
-        format!("Не удалось определить установленную версию пакета libcurl.\\n{initial_details}")
+        format!("Не удалось определить установленную версию пакета libcurl.\n{initial_details}")
     })?;
 
     if curl_version == libcurl_version {
         return Err(format!(
-            "Обнаружена ошибка динамической библиотеки curl, но версии пакетов совпадают ({curl_version}). Автоматическое обновление не выполнялось.\\n{initial_details}\\nДиагностика:\\n{}",
+            "Обнаружена ошибка динамической библиотеки curl, но версии пакетов совпадают ({curl_version}). Автоматическое обновление не выполнялось.\n{initial_details}\nДиагностика:\n{}",
             collect_curl_diagnostics()
         ));
     }
@@ -40,7 +40,7 @@ fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
         .map_err(|error| format!("Не удалось запустить opkg update: {error}"))?;
     if !update.status.success() {
         return Err(format!(
-            "Не удалось обновить списки пакетов Entware: {}\\nИсходная ошибка curl: {initial_details}\\nДиагностика:\\n{}",
+            "Не удалось обновить списки пакетов Entware: {}\nИсходная ошибка curl: {initial_details}\nДиагностика:\n{}",
             command_output_details(&update),
             collect_curl_diagnostics()
         ));
@@ -65,7 +65,7 @@ fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
         .map(|output| command_output_details(&output))
         .unwrap_or_else(|error| error);
     Err(format!(
-        "Не удалось восстановить curl после последовательной проверки пакетов libcurl и curl.\\nИсходная ошибка: {initial_details}\\nПоследняя ошибка: {final_details}\\nДиагностика:\\n{}",
+        "Не удалось восстановить curl после последовательной проверки пакетов libcurl и curl.\nИсходная ошибка: {initial_details}\nПоследняя ошибка: {final_details}\nДиагностика:\n{}",
         collect_curl_diagnostics()
     ))
 }
@@ -92,7 +92,7 @@ fn installed_curl_package_versions() -> Result<std::collections::BTreeMap<String
 
 fn is_dynamic_symbol_error(output: &Output) -> bool {
     let details = format!(
-        "{}\\n{}",
+        "{}\n{}",
         String::from_utf8_lossy(&output.stderr),
         String::from_utf8_lossy(&output.stdout)
     ).to_ascii_lowercase();

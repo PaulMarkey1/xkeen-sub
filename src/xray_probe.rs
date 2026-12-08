@@ -58,7 +58,7 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
     } else {
         preferred_api_tag.clone()
     };
-    let used_ports = configured_inbound_ports(documents, &api_tag);
+    let used_ports = configured_inbound_ports(documents, &api_tag, previous_api_tag.as_deref());
     let effective_api_port = available_config_port(&used_ports, api_port)?;
     documents[api_index].1["api"]["tag"] = Value::String(api_tag.clone());
 
@@ -195,11 +195,14 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
     Ok(())
 }
 
-fn configured_inbound_ports(documents: &[(String, Value)], api_tag: &str) -> std::collections::BTreeSet<u16> {
+fn configured_inbound_ports(documents: &[(String, Value)], api_tag: &str, previous_api_tag: Option<&str>) -> std::collections::BTreeSet<u16> {
     documents.iter()
         .filter_map(|(_, doc)| doc.get("inbounds").and_then(Value::as_array))
         .flatten()
-        .filter(|inbound| inbound.get("tag").and_then(Value::as_str) != Some(api_tag))
+        .filter(|inbound| {
+            let tag = inbound.get("tag").and_then(Value::as_str);
+            tag != Some(api_tag) && tag != previous_api_tag
+        })
         .filter_map(|inbound| inbound.get("port").and_then(Value::as_u64))
         .filter_map(|port| u16::try_from(port).ok())
         .collect()

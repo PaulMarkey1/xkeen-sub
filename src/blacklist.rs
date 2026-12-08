@@ -170,6 +170,7 @@ pub(crate) fn run_for_subscription(store: &SubscriptionStore, index: usize) -> A
             }
         }
 
+        let expected_blacklist = blacklist.clone();
         let mut blocked_count = 0;
         let mut unblocked_count = 0;
         for tag in &selected_tags {
@@ -180,7 +181,7 @@ pub(crate) fn run_for_subscription(store: &SubscriptionStore, index: usize) -> A
             }
         }
 
-        apply_change(store, blacklist.clone())?;
+        apply_change(store, &expected_blacklist, blacklist.clone())?;
         success(&format!(
             "Готово: заблокировано {blocked_count}, разблокировано {unblocked_count}."
         ));
@@ -268,20 +269,32 @@ fn run_blocked_entries_menu(store: &SubscriptionStore) -> AppResult<()> {
                 continue;
             }
         };
+        let expected_blacklist = blacklist.clone();
         blacklist.entries.remove(index);
-        apply_change(store, blacklist)?;
+        apply_change(store, &expected_blacklist, blacklist)?;
         success("Блокировка снята.");
     }
 }
 
-fn apply_change(store: &SubscriptionStore, blacklist: BlacklistStore) -> AppResult<()> {
+fn apply_change(
+    store: &SubscriptionStore,
+    expected_blacklist: &BlacklistStore,
+    blacklist: BlacklistStore,
+) -> AppResult<()> {
     let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
         .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите изменение чёрного списка позже.")?;
+    let latest_store = crate::subscriptions::load_subscriptions()?;
+    if serde_json::to_vec(store)? != serde_json::to_vec(&latest_store)? {
+        return Err("Список подписок изменился во время выбора. Откройте чёрный список заново и повторите операцию.".into());
+    }
+    if &load()? != expected_blacklist {
+        return Err("Чёрный список изменился параллельно. Откройте его заново и повторите операцию.".into());
+    }
     let mut backup=BackupSession::start("Изменение чёрного списка")?;
-    backup.set_subscriptions(store.subscriptions.iter().map(|s|s.id.clone()).collect());
+    backup.set_subscriptions(latest_store.subscriptions.iter().map(|s|s.id.clone()).collect());
     let result=(|| -> AppResult<()> {
         let mut state=RunState::default();
-        for sub in &store.subscriptions {
+        for sub in &latest_store.subscriptions {
             let _number=number_from_id(&sub.id).ok_or("Некорректный ID подписки.")?;
             let path=baseline_path(sub)?;
             // A saved baseline marks a subscription that has been applied before.
@@ -292,7 +305,7 @@ fn apply_change(store: &SubscriptionStore, blacklist: BlacklistStore) -> AppResu
             let group=parsed.outbounds.into_iter().map(|mut o| { let raw=o["tag"].as_str().unwrap_or("").to_owned(); o["tag"]=Value::String(format!("{}{}",sub.prefix,raw)); o }).collect();
             state.prepared.push(PreparedSubscription{id:sub.id.clone(),outbounds:group});
         }
-        let applied=crate::update_configuration::rebuild_configuration_with_blacklist(&store.subscriptions,&state,&mut backup,store,&blacklist)?;
+        let applied=crate::update_configuration::rebuild_configuration_with_blacklist(&latest_store.subscriptions,&state,&mut backup,&latest_store,&blacklist)?;
         if !applied { return Err("Проверка Xray не пройдена; изменения отменены.".into()); }
         Ok(())
     })();
@@ -420,6 +433,7 @@ pub(crate) fn set_tags_cli(subscription_id: &str, tags: &[String], blocked: bool
     }
 
     let mut blacklist = load()?;
+    let expected_blacklist = blacklist.clone();
     if blocked && store.subscriptions.len() == 1 {
         let remaining = available.iter().filter(|tag| {
             let will_be_blocked = if selected.contains(*tag) { true } else { blacklist.is_blocked(subscription_id, tag) };
@@ -446,7 +460,7 @@ pub(crate) fn set_tags_cli(subscription_id: &str, tags: &[String], blocked: bool
         info("Чёрный список уже находится в запрошенном состоянии. Изменений нет.");
         return Ok(());
     }
-    apply_change(&store, blacklist)?;
+    apply_change(&store, &expected_blacklist, blacklist)?;
     success(&format!("{} подключений {}.", changed, if blocked { "заблокировано" } else { "разблокировано" }));
     Ok(())
 }

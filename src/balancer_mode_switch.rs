@@ -64,6 +64,18 @@ fn mode_label(mode: BalancingMode) -> &'static str {
 }
 
 pub(crate) fn switch_mode(target: BalancingMode) -> AppResult<()> {
+    switch_mode_inner(target, false)
+}
+
+/// CLI mode changes require explicit --yes because routing rules are replaced.
+pub(crate) fn switch_mode_cli(target: BalancingMode, confirmed: bool) -> AppResult<()> {
+    if !confirmed {
+        return Err("Переключение режима заменяет правила routing. Подтвердите действие параметром --yes.".into());
+    }
+    switch_mode_inner(target, true)
+}
+
+fn switch_mode_inner(target: BalancingMode, confirmed: bool) -> AppResult<()> {
     if target == BalancingMode::Custom {
         info("Пользовательский режим определяется автоматически. Выбрать его вручную нельзя.");
         return Ok(());
@@ -92,11 +104,13 @@ pub(crate) fn switch_mode(target: BalancingMode) -> AppResult<()> {
     if current == BalancingMode::Custom {
         warning("Пользовательские балансировщики будут полностью заменены шаблоном xkeen-sub. Пользовательские правила маршрутизации будут преобразованы по логике установщика.");
     }
-    loop {
-        match crate::terminal::read_input("Продолжить? (1 — да, 2 — нет): ")?.as_str() {
-            "1" => break,
-            "2" | "0" => { info("Переключение отменено. Конфигурация не изменена."); return Ok(()); }
-            _ => warning("Введите 1 или 2."),
+    if !confirmed {
+        loop {
+            match crate::terminal::read_input("Продолжить? (1 — да, 2 — нет): ")?.as_str() {
+                "1" => break,
+                "2" | "0" => { info("Переключение отменено. Конфигурация не изменена."); return Ok(()); }
+                _ => warning("Введите 1 или 2."),
+            }
         }
     }
 

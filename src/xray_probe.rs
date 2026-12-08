@@ -130,24 +130,6 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
         }
     }
     if !api_inbound_found {
-                            rebuilt.push(inbound.clone());
-                            api_inbound_found = true;
-                        }
-                    } else {
-                        rebuilt.push(existing);
-                    }
-                }
-                *inbounds = rebuilt;
-            } else {
-                inbounds.retain(|existing| existing.get("tag").and_then(Value::as_str) != Some(api_tag.as_str())
-                    && !previous_api_tag.as_deref().map(|tag| existing.get("tag").and_then(Value::as_str) == Some(tag)).unwrap_or(false));
-            }
-        } else if isolated {
-            inbounds.clear();
-        }
-    }
-
-    if !api_inbound_found {
         let root = documents[api_index].1.as_object_mut()
             .ok_or("Корень API-конфигурации должен быть объектом.")?;
         if !root.get("inbounds").map(Value::is_array).unwrap_or(false) {
@@ -325,7 +307,7 @@ mod api_tests {
             json!({"routing":{"rules":[]}}),
         )];
 
-        ensure_api(&mut docs, 10085, false).unwrap();
+        ensure_api(&mut docs, 10085).unwrap();
 
         let api_doc = docs.iter().find(|(_, value)| value.get("api").is_some()).unwrap();
         let tag = api_doc.1["api"]["tag"].as_str().unwrap();

@@ -82,7 +82,7 @@ xkeen-sub auto-update log
 
 # Резервные копии
 xkeen-sub backup
-xkeen-sub backup user-backup
+xkeen-sub backup user-backup --yes
 xkeen-sub backup limit 10
 xkeen-sub backup mode auto
 xkeen-sub backup mode unlimited

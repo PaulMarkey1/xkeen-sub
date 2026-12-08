@@ -245,6 +245,7 @@ fn prepare_configuration(
             observatory_tags = vec![main_tag.clone(), reserve_tag.clone(), rest_tag.clone()];
             observatory_tags.dedup();
             advanced_selectors_applied = true;
+            let mut selector_summary = Vec::new();
             for (tag, label, new_value) in [
                 (crate::balancer::PROGRAM_BALANCER_TAG, "Основной", main_tag.as_str()),
                 ("xkeen-sub-balancer-rezerve", "Резервный", reserve_tag.as_str()),
@@ -252,8 +253,13 @@ fn prepare_configuration(
             ] {
                 let previous = previous_selectors.get(tag).cloned().unwrap_or_else(|| "не назначен".to_owned());
                 let change = if previous == new_value { "без замены".to_owned() } else { format!("{previous} → {new_value}") };
+                selector_summary.push(format!("{label}: {change}"));
                 backup.event("BALANCER", &format!("{label} балансировщик ({tag}): {change}."))?;
             }
+            backup.event("SUMMARY", &format!(
+                "ИТОГ: Advanced — {}.",
+                selector_summary.join("; ")
+            ))?;
             backup.event("BALANCER", &format!(
                 "Advanced: speed test завершён. Назначены основной {}; резервный {}; третий {}. Не занятые позиции заполнены freedom.",
                 main_tag, reserve_tag, rest_tag

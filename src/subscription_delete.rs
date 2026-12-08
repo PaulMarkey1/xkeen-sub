@@ -24,6 +24,9 @@ pub(crate) fn delete_subscription(
     let selected_id = store.subscriptions.get(index)
         .map(|item| item.id.clone())
         .ok_or("Выбранная подписка больше не существует.")?;
+    // Keep the same lock order as the cron tick: scheduler lock, then update lock.
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
     let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
         .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите удаление позже.")?;
     store = crate::subscriptions::load_subscriptions()?;

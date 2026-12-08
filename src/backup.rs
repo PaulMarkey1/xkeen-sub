@@ -1763,6 +1763,7 @@ mod tests {
         assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/baseline/sub1.json")));
         assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/old-user-outbound.json")));
         assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/blacklist.json")));
+        assert!(is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/auto-update.json")));
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/backup/record/blacklist.json")));
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xray/configs/backups/04_outbounds.json.auto-backup")));
         assert!(!is_full_snapshot_path(Path::new("/opt/etc/xkeen-sub/backup/record/file.json")));

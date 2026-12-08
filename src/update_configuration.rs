@@ -94,17 +94,6 @@ fn update_configuration_with_mode(
 }
 
 /// Builds the same in-memory configuration as update, but deliberately
-/// returns it before planning or applying any filesystem operations.
-#[cfg(test)]
-pub(crate) fn prepare_configuration_for_test(
-    subscriptions: &[Subscription],
-    state: &RunState,
-    backup: &mut BackupSession,
-    blacklist: &BlacklistStore,
-) -> AppResult<PreparedConfiguration> {
-    prepare_configuration(subscriptions, state, backup, false, Some(blacklist))
-}
-
 fn prepare_configuration(
     subscriptions: &[Subscription],
     state: &RunState,

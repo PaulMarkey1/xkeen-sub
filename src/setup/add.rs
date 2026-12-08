@@ -104,3 +104,31 @@ pub fn run() -> AppResult<bool> {
 
     Ok(false)
 }
+
+/// Adds a subscription without prompting. Used by the command-line interface.
+pub fn add_from_cli(name: Option<String>, url: &str, update_now: bool) -> AppResult<()> {
+    let name = name.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let url = normalize_subscription_url(url.trim())
+        .map_err(|reason| format!("Некорректная ссылка подписки: {}", reason.add_prompt_message()))?;
+    let mut store = load_subscriptions()?;
+    if store.subscriptions.iter().any(|item| {
+        normalize_subscription_url(item.url.trim()).map(|existing| existing == url).unwrap_or(false)
+    }) {
+        return Err("Такая подписка уже есть в списке.".into());
+    }
+    let next = store.subscriptions.iter()
+        .filter_map(|item| number_from_id(&item.id))
+        .max().unwrap_or(0)
+        .checked_add(1)
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or("Не удалось определить следующий номер подписки.")?;
+    let identity = SubscriptionIdentity::from_number(next, name.as_deref());
+    let id = identity.id.clone();
+    store.subscriptions.push(Subscription { id: id.clone(), name, url, prefix: identity.prefix });
+    save_subscriptions(&store)?;
+    success(&format!("Подписка {id} добавлена."));
+    if update_now {
+        update::run(Some(&id))?;
+    }
+    Ok(())
+}

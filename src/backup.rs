@@ -566,7 +566,7 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
         }
         _ => {
             print_help();
-            Ok(())
+            Err("Неизвестная команда или неверные параметры backup. Используйте xkeen-sub backup --help.".into())
         }
     }
 }

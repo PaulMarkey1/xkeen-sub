@@ -247,8 +247,8 @@ fn prepare_configuration(
             advanced_selectors_applied = true;
             for (tag, label, new_value) in [
                 (crate::balancer::PROGRAM_BALANCER_TAG, "Основной", main_tag.as_str()),
-                (crate::balancer::RESERVE_BALANCER_TAG, "Резервный", reserve_tag.as_str()),
-                (crate::balancer::REST_BALANCER_TAG, "Третий", rest_tag.as_str()),
+                ("xkeen-sub-balancer-rezerve", "Резервный", reserve_tag.as_str()),
+                ("xkeen-sub-rest", "Третий", rest_tag.as_str()),
             ] {
                 let previous = previous_selectors.get(tag).cloned().unwrap_or_else(|| "не назначен".to_owned());
                 let change = if previous == new_value { "без замены".to_owned() } else { format!("{previous} → {new_value}") };
@@ -456,8 +456,8 @@ fn managed_advanced_selectors(document: &Value) -> BTreeMap<String, String> {
         let Some(tag) = balancer.get("tag").and_then(Value::as_str) else { continue };
         if ![
             crate::balancer::PROGRAM_BALANCER_TAG,
-            crate::balancer::RESERVE_BALANCER_TAG,
-            crate::balancer::REST_BALANCER_TAG,
+            "xkeen-sub-balancer-rezerve",
+            "xkeen-sub-rest",
         ].contains(&tag) { continue; }
         let selector = balancer.get("selector").and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))

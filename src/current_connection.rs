@@ -607,6 +607,10 @@ fn validate_server_address(address: &str) -> AppResult<String> {
 }
 
 fn find_active_balancer(configs: &[Value]) -> AppResult<String> {
+    let managed_mode = configs.iter()
+        .find(|config| config.get("routing").is_some())
+        .map(crate::balancer::detect_managed_balancing_mode)
+        .unwrap_or(crate::balancer::BalancingMode::NotConfigured);
     let mut configured = BTreeSet::new();
     let mut referenced = BTreeSet::new();
 
@@ -625,6 +629,14 @@ fn find_active_balancer(configs: &[Value]) -> AppResult<String> {
                 }
             }
         }
+    }
+
+    if matches!(managed_mode, crate::balancer::BalancingMode::Simple | crate::balancer::BalancingMode::Advanced)
+        && configured.contains(crate::balancer::PROGRAM_BALANCER_TAG)
+    {
+        // Managed Simple and Advanced route all traffic through the primary
+        // selector; reserve/rest balancers are internal fallback stages.
+        return Ok(crate::balancer::PROGRAM_BALANCER_TAG.to_owned());
     }
 
     let active = referenced.intersection(&configured).cloned().collect::<Vec<_>>();

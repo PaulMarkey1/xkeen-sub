@@ -85,7 +85,7 @@ fn run_subscriptions(args: &[String]) -> AppResult<()> {
         [action, rest @ ..] if action == "add" => {
             let (options, flags) = parse_args(rest, &["url", "name"], &["update-now"])?;
             let url = required(&options, "url")?;
-            setup::add::add_from_cli(options.get("name").cloned(), url, flags.contains("update-now"))
+            setup::add::add_from_cli(options.get("name").cloned(), url, flags.contains("update-now")).map(|_| ())
         }
         [action, rest @ ..] if action == "edit" => {
             let (options, flags) = parse_args(rest, &["id", "name", "url"], &["clear-name"])?;

@@ -744,6 +744,14 @@ fn required_option<'a>(options: &'a std::collections::BTreeMap<String, String>, 
 
 fn add_job_cli(args: &[String], edit_id: Option<u64>) -> AppResult<()> {
     let options = parse_cli_options(args)?;
+    let allowed = if edit_id.is_some() {
+        ["id", "target", "daily", "interval", "first", "calendar", "offset-hours", "offset-minutes", "time", "date"].as_slice()
+    } else {
+        ["target", "daily", "interval", "first", "calendar", "offset-hours", "offset-minutes", "time", "date"].as_slice()
+    };
+    if let Some(key) = options.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("Неизвестный параметр --{key}.").into());
+    }
     let target_value = required_option(&options, "target")?;
     let target = if target_value == "all" {
         Target::All
@@ -819,7 +827,9 @@ fn schedule_from_cli(options: &std::collections::BTreeMap<String, String>) -> Ap
         .map_err(|_| "Для --time используйте формат ЧЧ:ММ.")?;
     let date = NaiveDate::parse_from_str(required_option(options, "date")?, "%Y-%m-%d")
         .map_err(|_| "Для --date используйте формат ГГГГ-ММ-ДД.")?;
-    let offset = i64::try_from(hours * 60 + minutes).map_err(|_| "Смещение слишком велико.")?;
+    let offset_minutes = hours.checked_mul(60).and_then(|value| value.checked_add(minutes))
+        .ok_or("Смещение слишком велико.")?;
+    let offset = i64::try_from(offset_minutes).map_err(|_| "Смещение слишком велико.")?;
     let first = resolve_local(date.and_time(clock) + chrono::Duration::minutes(offset))?.timestamp();
     if first <= Local::now().timestamp() { return Err("Дата первого запуска должна быть в будущем.".into()); }
     Ok((Schedule::Calendar { days, hours, minutes, time }, first))

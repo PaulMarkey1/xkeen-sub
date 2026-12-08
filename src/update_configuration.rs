@@ -95,6 +95,7 @@ fn update_configuration_with_mode(
 
 /// Builds the same in-memory configuration as update, but deliberately
 /// returns it before planning or applying any filesystem operations.
+#[cfg(test)]
 pub(crate) fn prepare_configuration_for_test(
     subscriptions: &[Subscription],
     state: &RunState,

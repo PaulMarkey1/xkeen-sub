@@ -1052,9 +1052,11 @@ fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppRe
     if let Err(error)=crate::current_connection::clear_after_restore() {
         let rollback=apply_full_snapshot(&safety_record);
         let restart=crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let cron_refresh=crate::auto_update::refresh_cron();
         let msg=rollback.as_ref().map(|_|"успешно".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
-        safety.event("RESTORE",&format!("Не удалось очистить ручной выбор/обновить cron: {error}; откат: {msg}; запуск после отката: {restart}"))?;
-        return Err(format!("Не удалось завершить восстановление: {error}; откат: {msg}").into());
+        let cron=cron_refresh.as_ref().map(|_|"обновлён".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
+        safety.event("RESTORE",&format!("Не удалось очистить ручной выбор/обновить cron: {error}; откат: {msg}; запуск после отката: {restart}; cron: {cron}"))?;
+        return Err(format!("Не удалось завершить восстановление: {error}; откат: {msg}; cron: {cron}").into());
     }
     safety.event("RESTORE",&format!("Полный снимок {} восстановлен и проверен.",record.id))?;
     match load_settings().and_then(|settings|prune_records(&settings,safety.id())) {
@@ -1141,9 +1143,11 @@ fn restore_legacy_record(record: &BackupRecord, confirmed: bool) -> AppResult<()
     if let Err(error) = restore_result {
         let rollback = apply_full_snapshot(&safety_record);
         let service_restart = crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let cron_refresh = crate::auto_update::refresh_cron();
         let rollback_text = rollback.as_ref().map(|_| "успешно".to_owned()).unwrap_or_else(|failure| format!("ошибка: {failure}"));
-        safety.event("RESTORE", &format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}; запуск XKeen после отката: {service_restart}"))?;
-        return Err(format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}").into());
+        let cron_text = cron_refresh.as_ref().map(|_| "обновлён".to_owned()).unwrap_or_else(|failure| format!("ошибка: {failure}"));
+        safety.event("RESTORE", &format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}; запуск XKeen после отката: {service_restart}; cron: {cron_text}"))?;
+        return Err(format!("Восстановление старой точки не удалось: {error}; откат полного состояния: {rollback_text}; cron: {cron_text}").into());
     }
 
     safety.event("RESTORE", &format!("Старая резервная запись {} восстановлена; текущая конфигурация проверена.", record.id))?;

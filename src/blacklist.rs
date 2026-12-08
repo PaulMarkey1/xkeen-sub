@@ -369,3 +369,82 @@ mod tests {
             BlacklistEntry{subscription_id:"sub2".into(),tag:"c".into()}]);
     }
 }
+
+/// Prints all blacklist entries without entering the interactive menu.
+pub(crate) fn list_cli() -> AppResult<()> {
+    let store = crate::subscriptions::load_subscriptions()?;
+    let blacklist = load()?;
+    if blacklist.entries.is_empty() {
+        info("Чёрный список пуст.");
+        return Ok(());
+    }
+    for entry in &blacklist.entries {
+        let label = store.subscriptions.iter()
+            .find(|subscription| subscription.id == entry.subscription_id)
+            .map(|subscription| format!("{}{}", subscription.prefix, entry.tag))
+            .unwrap_or_else(|| format!("{}:{}", entry.subscription_id, entry.tag));
+        println!("{label}");
+    }
+    Ok(())
+}
+
+/// Sets the requested tags to a specific blacklist state in one validated transaction.
+pub(crate) fn set_tags_cli(subscription_id: &str, tags: &[String], blocked: bool) -> AppResult<()> {
+    if tags.is_empty() {
+        return Err("Не указаны подключения. Передайте --tags tag1,tag2.".into());
+    }
+    let store = crate::subscriptions::load_subscriptions()?;
+    let sub_index = store.subscriptions.iter().position(|item| item.id == subscription_id)
+        .ok_or_else(|| format!("Подписка {subscription_id} не найдена."))?;
+    let sub = &store.subscriptions[sub_index];
+    let path = baseline_path(sub)?;
+    if !path.is_file() {
+        return Err(format!("Для {subscription_id} отсутствует baseline. Сначала обновите подписку.").into());
+    }
+    let parsed = parse_subscription(&fs::read(&path)?)?;
+    let available: HashSet<String> = parsed.outbounds.iter()
+        .filter_map(|outbound| outbound.get("tag").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let mut selected = HashSet::new();
+    for tag in tags {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Err("Список --tags содержит пустое имя подключения.".into());
+        }
+        if !available.contains(tag) {
+            return Err(format!("Подключение {tag} не найдено в baseline подписки {subscription_id}.").into());
+        }
+        selected.insert(tag.to_owned());
+    }
+
+    let mut blacklist = load()?;
+    if blocked && store.subscriptions.len() == 1 {
+        let remaining = available.iter().filter(|tag| {
+            let will_be_blocked = if selected.contains(*tag) { true } else { blacklist.is_blocked(subscription_id, tag) };
+            !will_be_blocked
+        }).count();
+        if remaining == 0 {
+            return Err("Нельзя заблокировать все подключения единственной подписки. Хотя бы одно должно остаться доступным.".into());
+        }
+    }
+
+    let mut changed = 0usize;
+    for tag in selected {
+        let currently_blocked = blacklist.is_blocked(subscription_id, &tag);
+        if blocked && !currently_blocked {
+            blacklist.entries.push(BlacklistEntry { subscription_id: subscription_id.to_owned(), tag });
+            changed += 1;
+        } else if !blocked && currently_blocked {
+            blacklist.entries.retain(|entry| !(entry.subscription_id == subscription_id && entry.tag == tag));
+            changed += 1;
+        }
+    }
+    blacklist.normalize();
+    if changed == 0 {
+        info("Чёрный список уже находится в запрошенном состоянии. Изменений нет.");
+        return Ok(());
+    }
+    apply_change(&store, blacklist)?;
+    success(&format!("{} подключений {}.", changed, if blocked { "заблокировано" } else { "разблокировано" }));
+    Ok(())
+}

@@ -271,6 +271,21 @@ mod curl_recovery_detection_tests {
     }
 
     #[test]
+    fn package_versions_must_match_after_recovery() {
+        let matching = std::collections::BTreeMap::from([
+            ("curl".to_owned(), "8.23.0-1".to_owned()),
+            ("libcurl".to_owned(), "8.23.0-1".to_owned()),
+        ]);
+        assert!(super::curl_packages_match(&matching));
+
+        let mismatched = std::collections::BTreeMap::from([
+            ("curl".to_owned(), "8.23.0-1".to_owned()),
+            ("libcurl".to_owned(), "8.15.0-1".to_owned()),
+        ]);
+        assert!(!super::curl_packages_match(&mismatched));
+    }
+
+    #[test]
     fn recognizes_only_dynamic_linker_symbol_errors() {
         let mut output = Command::new("sh").args(["-c", "echo 'curl: symbol lookup error: undefined symbol: curl_multi_notify_enable' >&2; exit 127"]).output().unwrap();
         assert!(is_dynamic_symbol_error(&output));

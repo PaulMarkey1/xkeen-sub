@@ -794,6 +794,19 @@ fn schedule_from_cli(options: &std::collections::BTreeMap<String, String>) -> Ap
     if schedule_flags != 1 {
         return Err("Укажите ровно один тип расписания: --daily, --interval или --calendar.".into());
     }
+    let schedule_keys: &[&str] = if options.contains_key("daily") {
+        &["daily"]
+    } else if options.contains_key("interval") {
+        &["interval", "first"]
+    } else {
+        &["calendar", "time", "date", "offset-hours", "offset-minutes"]
+    };
+    let allowed_schedule_keys = ["daily", "interval", "first", "calendar", "time", "date", "offset-hours", "offset-minutes"];
+    if let Some(key) = options.keys().find(|key| {
+        allowed_schedule_keys.contains(&key.as_str()) && !schedule_keys.contains(&key.as_str())
+    }) {
+        return Err(format!("Параметр --{key} не используется с выбранным типом расписания.").into());
+    }
     if let Some(time) = options.get("daily") {
         NaiveTime::parse_from_str(time, "%H:%M")
             .map_err(|_| "Для --daily используйте формат ЧЧ:ММ, например 07:30.")?;

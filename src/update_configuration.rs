@@ -43,7 +43,10 @@ pub(crate) fn update_configuration(
     state: &RunState,
     backup: &mut BackupSession,
 ) -> AppResult<()> {
-    update_configuration_with_mode(subscriptions, state, backup, false, None, None).map(|_| ())
+    match update_configuration_with_mode(subscriptions, state, backup, false, None, None)? {
+        true => Ok(()),
+        false => Err("Итоговая конфигурация Xray не прошла проверку. Изменения не применены.".into()),
+    }
 }
 
 pub(crate) fn update_configuration_with_blacklist(
@@ -52,7 +55,10 @@ pub(crate) fn update_configuration_with_blacklist(
     backup: &mut BackupSession,
     blacklist: &BlacklistStore,
 ) -> AppResult<()> {
-    update_configuration_with_mode(subscriptions, state, backup, false, None, Some(blacklist)).map(|_| ())
+    match update_configuration_with_mode(subscriptions, state, backup, false, None, Some(blacklist))? {
+        true => Ok(()),
+        false => Err("Итоговая конфигурация Xray не прошла проверку. Изменения не применены.".into()),
+    }
 }
 
 /// Rebuilds every subscription-managed outbound group from baseline snapshots.

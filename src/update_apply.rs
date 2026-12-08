@@ -39,7 +39,10 @@ struct StagingDirectory {
 
 impl StagingDirectory {
     fn create() -> AppResult<Self> {
-        let root = PathBuf::from(STAGING_ROOT);
+        // A unique directory prevents a crash-leftover staging folder from
+        // permanently blocking every subsequent update.
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = PathBuf::from(format!("{STAGING_ROOT}-{}-{nonce}", std::process::id()));
         fs::create_dir(&root).map_err(|error| {
             format!("Не удалось создать staging-каталог {} (он уже может существовать): {error}", root.display())
         })?;

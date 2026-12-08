@@ -54,6 +54,7 @@ xkeen-sub update sub2
 
 # Чёрный список: в --tags указываются исходные Tag из baseline
 xkeen-sub blacklist list
+xkeen-sub blacklist show --sub sub1
 xkeen-sub blacklist block --sub sub1 --tags 'node-1,node-2'
 xkeen-sub blacklist unblock --sub sub1 --tags 'node-1'
 
@@ -86,7 +87,13 @@ xkeen-sub backup limit 10
 xkeen-sub backup mode auto
 xkeen-sub backup mode unlimited
 xkeen-sub backup list
-xkeen-sub backup clear
+xkeen-sub backup list '08-12-2026--backup1'
+xkeen-sub backup show '08-12-2026--backup1'
+xkeen-sub backup log '08-12-2026--backup1'
+xkeen-sub backup files '08-12-2026--backup1'
+xkeen-sub backup restore '08-12-2026--backup1' --yes
+xkeen-sub backup delete '08-12-2026--backup1' --yes
+xkeen-sub backup clear --yes
 
 # Проверка подключений и обслуживание программы
 xkeen-sub test

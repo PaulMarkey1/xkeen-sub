@@ -312,10 +312,12 @@ fn normalize_job_ids(config: &mut Config) {
     config.next_id = config.jobs.len() as u64 + 1;
 }
 fn add_job() -> AppResult<()> {
-    let mut config = load()?;
-    normalize_job_ids(&mut config);
     let target = choose_target()?;
     let (schedule, next_run) = read_schedule()?;
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите добавление позже.")?;
+    let mut config = load()?;
+    normalize_job_ids(&mut config);
     let id = config.next_id;
     config.next_id = id.checked_add(1).ok_or("Исчерпаны номера расписаний.")?;
     config.jobs.push(Job { id, enabled: true, target, schedule, next_run });
@@ -324,23 +326,44 @@ fn add_job() -> AppResult<()> {
     Ok(())
 }
 fn edit_job() -> AppResult<()> {
-    let mut config = load()?;
-    let Some(i) = choose_job(&config)? else { return Ok(()) };
+    let config = load()?;
+    let Some(index) = choose_job(&config)? else { return Ok(()) };
+    let selected = config.jobs[index].clone();
     let target = choose_target()?;
     let (schedule, next_run) = read_schedule()?;
-    config.jobs[i].target = target;
-    config.jobs[i].schedule = schedule;
-    config.jobs[i].next_run = next_run;
-    save(&config)?;
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите изменение позже.")?;
+    let mut latest = load()?;
+    let Some(job) = latest.jobs.iter_mut().find(|job| job.id == selected.id) else {
+        return Err("Расписание уже удалено. Обновите список и повторите изменение.".into());
+    };
+    if *job != selected {
+        return Err("Параметры расписания изменились. Обновите список и повторите изменение.".into());
+    }
+    job.target = target;
+    job.schedule = schedule;
+    job.next_run = next_run;
+    save(&latest)?;
     success("Расписание изменено.");
     Ok(())
 }
 fn toggle_job() -> AppResult<()> {
-    let mut config = load()?;
-    let Some(i) = choose_job(&config)? else { return Ok(()) };
-    config.jobs[i].enabled = !config.jobs[i].enabled;
-    save(&config)?;
-    success(if config.jobs[i].enabled { "Расписание включено." } else { "Расписание выключено." });
+    let config = load()?;
+    let Some(index) = choose_job(&config)? else { return Ok(()) };
+    let selected = config.jobs[index].clone();
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите изменение позже.")?;
+    let mut latest = load()?;
+    let Some(job) = latest.jobs.iter_mut().find(|job| job.id == selected.id) else {
+        return Err("Расписание уже удалено. Обновите список и повторите изменение.".into());
+    };
+    if *job != selected {
+        return Err("Параметры расписания изменились. Обновите список и повторите изменение.".into());
+    }
+    job.enabled = !job.enabled;
+    let enabled = job.enabled;
+    save(&latest)?;
+    success(if enabled { "Расписание включено." } else { "Расписание выключено." });
     Ok(())
 }
 fn delete_job() -> AppResult<()> {

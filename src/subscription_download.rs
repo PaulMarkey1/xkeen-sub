@@ -13,6 +13,8 @@ type AppResult<T> = Result<T, Box<dyn Error>>;
 const CONNECT_TIMEOUT_SECONDS: &str = "10";
 const TOTAL_TIMEOUT_SECONDS: &str = "30";
 const MAX_REDIRECTS: &str = "5";
+const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+const MAX_SUBSCRIPTION_BYTES_ARG: &str = "10485760";
 
 /// Attempts recovery only after curl reports a dynamic-linker symbol error.
 fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
@@ -180,6 +182,12 @@ pub fn download_subscription(subscription: &Subscription) -> AppResult<Vec<u8>> 
         return Err(message.into());
     }
 
+    if output.stdout.len() > MAX_SUBSCRIPTION_BYTES {
+        return Err(format!(
+            "Подписка {} вернула слишком большой ответ ({} байт; предел {} байт).",
+            subscription.id, output.stdout.len(), MAX_SUBSCRIPTION_BYTES
+        ).into());
+    }
     if output.stdout.is_empty() {
         return Err(format!("Подписка {} вернула пустой ответ.", subscription.id).into());
     }
@@ -200,6 +208,8 @@ fn run_curl(url: &str) -> std::io::Result<Output> {
             TOTAL_TIMEOUT_SECONDS,
             "--max-redirs",
             MAX_REDIRECTS,
+            "--max-filesize",
+            MAX_SUBSCRIPTION_BYTES_ARG,
             url,
         ])
         .output()
@@ -212,6 +222,7 @@ fn run_wget(url: &str) -> std::io::Result<Output> {
             "--output-document=-",
             "--timeout=30",
             "--tries=1",
+            "--quota=10m",
             url,
         ])
         .output()

@@ -428,6 +428,12 @@ pub(crate) fn reset_cli() -> AppResult<()> {
     reset_after_update()
 }
 
+pub(crate) fn clear_after_restore() -> AppResult<()> {
+    // Xray has just restarted from restored configuration, so any in-memory
+    // API override is gone. Remove its stale timer state and refresh cron.
+    remove_forced_selection()
+}
+
 pub(crate) fn reset_after_update() -> AppResult<()> {
     let Some(mut state) = load_forced_selection()? else {
         return Ok(());

@@ -69,7 +69,7 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
     }
     let services = documents[api_index].1["api"]["services"].as_array_mut()
         .ok_or("Не удалось подготовить api.services.")?;
-    for service in ["RoutingService", "ObservatoryService"] {
+    for service in ["RoutingService", "StatsService"] {
         if !services.iter().any(|value| value.as_str() == Some(service)) {
             services.push(Value::String(service.to_owned()));
         }
@@ -130,23 +130,6 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
         }
     }
     if !api_inbound_found {
-                let object = inbound.as_object_mut().ok_or("API inbound должен быть объектом.")?;
-                object.insert("tag".to_owned(), Value::String(api_tag.clone()));
-                object.insert("protocol".to_owned(), Value::String("dokodemo-door".to_owned()));
-                object.insert("settings".to_owned(), json!({"address":"127.0.0.1"}));
-                if object.get("listen").and_then(Value::as_str).is_none() {
-                    object.insert("listen".to_owned(), Value::String("127.0.0.1".to_owned()));
-                }
-                let existing_port = object.get("port").and_then(Value::as_u64)
-                    .and_then(|port| u16::try_from(port).ok());
-                if existing_port.map(|port| used_ports.contains(&port)).unwrap_or(true) {
-                    object.insert("port".to_owned(), json!(effective_api_port));
-                }
-                let mut rebuilt = Vec::with_capacity(inbounds.len());
-                for existing in std::mem::take(inbounds) {
-                    if existing.get("tag").and_then(Value::as_str) == Some(api_tag.as_str())
-                        || previous_api_tag.as_deref().map(|tag| existing.get("tag").and_then(Value::as_str) == Some(tag)).unwrap_or(false) {
-                        if !api_inbound_found {
                             rebuilt.push(inbound.clone());
                             api_inbound_found = true;
                         }
@@ -320,7 +303,7 @@ mod api_tests {
             json!({"routing":{"rules":[]}}),
         )];
 
-        ensure_api(&mut docs, 10085, false).unwrap();
+        ensure_api(&mut docs, 10085).unwrap();
 
         assert_eq!(docs[0].1["api"]["tag"], "api");
         assert_eq!(docs[0].1["api"]["services"], json!(["StatsService","RoutingService"]));

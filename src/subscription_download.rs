@@ -29,7 +29,7 @@ pub(crate) fn check_download_tool() -> AppResult<()> {
         let details = command_output_details(&output);
         let diagnostics = collect_curl_diagnostics();
         return Err(format!(
-            "Обнаружен curl, но он не проходит проверку запуска (curl --version, код {}). {}\\nДиагностика окружения:\\n{}",
+            "Обнаружен curl, но он не проходит проверку запуска (curl --version, код {}). {}\nДиагностика окружения:\n{}",
             output.status, details, diagnostics
         ).into());
     }

@@ -607,10 +607,7 @@ fn validate_server_address(address: &str) -> AppResult<String> {
 }
 
 fn find_active_balancer(configs: &[Value]) -> AppResult<String> {
-    let managed_mode = configs.iter()
-        .find(|config| config.get("routing").is_some())
-        .map(crate::balancer::detect_managed_balancing_mode)
-        .unwrap_or(crate::balancer::BalancingMode::NotConfigured);
+    let managed_mode = detect_current_balancing_mode(configs);
     let mut configured = BTreeSet::new();
     let mut referenced = BTreeSet::new();
 

@@ -286,27 +286,43 @@ fn prepare_and_apply(docs: &mut Vec<ConfigDocument>, target: BalancingMode, back
 
     validate_documents(docs)?;
     if target == BalancingMode::Advanced && !tags.is_empty() {
-        info("Проверяем подключения для Advanced блоками по пять...");
-        let probe_docs: Vec<(String, Value)> = docs.iter().map(|doc| (doc.file_name.clone(), doc.value.clone())).collect();
-        let selected = crate::xray_probe::select_advanced_outbounds(&probe_docs, &tags)?;
-        if !selected.is_empty() {
-            let main = vec![selected[0].0.clone()];
-            let reserve = selected.get(1).map(|item| vec![item.0.clone()]).unwrap_or_else(|| freedom_tags.clone());
-            let mut excluded = vec![selected[0].0.as_str()];
-            if let Some(second) = selected.get(1) { excluded.push(second.0.as_str()); }
-            let rest = if tags.len() <= 2 { freedom_tags.clone() } else {
-                tags.iter().filter(|tag| !excluded.contains(&tag.as_str())).cloned().collect()
-            };
-            let mut obs_docs: Vec<(String, Value)> = docs.iter().map(|doc| (doc.file_name.clone(), doc.value.clone())).collect();
-            prepare_observatory_with_interval(&mut obs_docs, &main, Some("10s"))?;
-            for (name, value) in obs_docs {
-                if let Some(index) = docs.iter().position(|doc| doc.file_name == name) { docs[index].value = value; }
+        info("Измеряем скорость подключений для Advanced по трёхэтапному алгоритму...");
+        let probe_docs: Vec<(String, Value)> = docs.iter()
+            .map(|doc| (doc.file_name.clone(), doc.value.clone()))
+            .collect();
+        let ranking = crate::speed_test::rank_outbounds_speed(&probe_docs, &tags)?;
+        let fallback_tag = freedom_tags.first().cloned()
+            .ok_or("Для незаполненных Advanced селекторов не найден outbound с protocol freedom.")?;
+        let main_tag = ranking.get(0).map(|item| item.0.clone()).unwrap_or_else(|| fallback_tag.clone());
+        let reserve_tag = ranking.get(1).map(|item| item.0.clone()).unwrap_or_else(|| fallback_tag.clone());
+        let rest_tag = ranking.get(2).map(|item| item.0.clone()).unwrap_or_else(|| fallback_tag.clone());
+        let main = vec![main_tag.clone()];
+        let reserve = vec![reserve_tag.clone()];
+        let rest = vec![rest_tag.clone()];
+
+        apply_advanced_selectors(&mut docs[owner].value, &main, &reserve, &rest)?;
+        let mut observatory_tags = vec![main_tag.clone(), reserve_tag.clone(), rest_tag.clone()];
+        observatory_tags.dedup();
+        let mut obs_docs: Vec<(String, Value)> = docs.iter()
+            .map(|doc| (doc.file_name.clone(), doc.value.clone()))
+            .collect();
+        prepare_observatory_with_interval(&mut obs_docs, &observatory_tags, Some("10s"))?;
+        for (name, value) in obs_docs {
+            if let Some(index) = docs.iter().position(|doc| doc.file_name == name) {
+                docs[index].value = value;
             }
-            backup.event("BALANCER", &format!("Advanced selectors: main={}, reserve={}, rest={}.", main[0], reserve.first().map(String::as_str).unwrap_or("freedom"), rest.len()))?;
-            apply_advanced_selectors(&mut docs[owner].value, &main, &reserve, &rest)?;
-        } else {
-            warning("Не удалось получить успешные результаты Observatory. В селекторах оставлены все доступные подключения.");
         }
+
+        for (tag, label, value) in [
+            (PROGRAM_BALANCER_TAG, "Основной", main_tag.as_str()),
+            (RESERVE_TAG, "Резервный", reserve_tag.as_str()),
+            (REST_TAG, "Третий", rest_tag.as_str()),
+        ] {
+            backup.event("BALANCER", &format!("{label} балансировщик ({tag}): {value}."))?;
+        }
+        backup.event("BALANCER", &format!(
+            "Advanced speed test завершён. Назначены основной {main_tag}; резервный {reserve_tag}; третий {rest_tag}."
+        ))?;
     }
 
     validate_documents(docs)?;

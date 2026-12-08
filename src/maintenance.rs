@@ -239,17 +239,18 @@ pub fn reinstall() -> AppResult<()> {
     }
 
     match binary_version(&temporary) {
-        Some(installed_version) if installed_version != format!("xkeen-sub {tag}") => {
+        Some(installed_version) if !same_release_version(&installed_version, tag) => {
             let _ = fs::remove_file(&temporary);
             return Err(format!(
-                "Версия загруженного бинарного файла не совпадает с выбранным релизом: ожидалась xkeen-sub {tag}, получена {installed_version}. Текущая версия не изменена."
+                "Версия загруженного бинарного файла не совпадает с выбранным релизом: ожидалась {tag}, получена {installed_version}. Текущая версия не изменена."
             ).into());
         }
         Some(installed_version) => {
             info(&format!("Версия загруженной программы проверена: {installed_version}."));
         }
         None => {
-            info(&format!("Номер версии в файле не определился. Выбранный релиз: {tag}."));
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("Не удалось определить версию загруженного бинарного файла для релиза {tag}. Текущая версия не изменена.").into());
         }
     }
 

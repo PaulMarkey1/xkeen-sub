@@ -132,10 +132,13 @@ pub fn run_install_config_check() -> AppResult<()> {
         if !incomplete_advanced.is_empty() {
             info("Найден неполный шаблон Advanced: основной балансировщик и только один из двух дополнительных.");
             for index in &incomplete_advanced {
-                let tags = configs[*index].document["routing"]["balancers"].as_array().unwrap()
-                    .iter().filter_map(|item| item.get("tag").and_then(Value::as_str))
+                let config = configs.get(*index).ok_or("Не найдена конфигурация с неполным Advanced шаблоном.")?;
+                let balancers = config.document.get("routing").and_then(|routing| routing.get("balancers"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("В {} отсутствует корректный массив routing.balancers.", config.name))?;
+                let tags = balancers.iter().filter_map(|item| item.get("tag").and_then(Value::as_str))
                     .collect::<Vec<_>>().join(", ");
-                info(&format!("  {}: {}", configs[*index].name, tags));
+                info(&format!("  {}: {}", config.name, tags));
             }
             warning("Будет установлен полный шаблон Advanced: стандартные балансировщики и правила routing заменят текущие правила в этих файлах.");
             if confirm("Заменить неполный шаблон актуальным шаблоном Advanced? (1 — да, 2 — нет): ")? {
@@ -169,10 +172,13 @@ pub fn run_install_config_check() -> AppResult<()> {
         if !user_balancer_candidates.is_empty() {
             info("Найдены пользовательские балансировщики:");
             for index in &user_balancer_candidates {
-                let balancers = configs[*index].document["routing"]["balancers"].as_array().unwrap();
+                let config = configs.get(*index).ok_or("Не найдена конфигурация с пользовательскими балансировщиками.")?;
+                let balancers = config.document.get("routing").and_then(|routing| routing.get("balancers"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("В {} отсутствует корректный массив routing.balancers.", config.name))?;
                 let tags = balancers.iter().filter_map(|item| item.get("tag").and_then(Value::as_str))
                     .collect::<Vec<_>>().join(", ");
-                info(&format!("  {}: {}", configs[*index].name, if tags.is_empty() { "без Tag".to_owned() } else { tags }));
+                info(&format!("  {}: {}", config.name, if tags.is_empty() { "без Tag".to_owned() } else { tags }));
             }
 
             info("Как поступить с найденными балансировщиками?");

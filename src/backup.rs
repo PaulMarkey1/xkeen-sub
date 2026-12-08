@@ -1839,8 +1839,17 @@ fn delete_record_cli(id: &str) -> AppResult<()> {
 }
 
 fn ensure_safe_restore_parent(parent: &Path) -> AppResult<()> {
-    let mut current = PathBuf::new();
-    for component in parent.components() {
+    // Entware may expose /opt as a symlink to its mounted storage. Treat the
+    // canonical /opt target as the trusted root, but reject symlinks below it.
+    let opt_root = Path::new("/opt").canonicalize()
+        .map_err(|error| format!("Не удалось определить каталог Entware /opt: {error}"))?;
+    let relative = parent.strip_prefix("/opt")
+        .map_err(|_| format!("Каталог восстановления находится вне /opt: {}", parent.display()))?;
+    let mut current = opt_root;
+    for component in relative.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(format!("Недопустимый компонент каталога восстановления: {}", parent.display()).into());
+        }
         current.push(component.as_os_str());
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {

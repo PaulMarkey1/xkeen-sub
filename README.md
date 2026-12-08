@@ -106,6 +106,7 @@ xkeen-sub uninstall --yes --delete-subscriptions
 Каждая команда поддерживает собственную справку:
 
 ```sh
+xkeen-sub setup --help
 xkeen-sub subscriptions --help
 xkeen-sub blacklist --help
 xkeen-sub node --help
@@ -114,6 +115,7 @@ xkeen-sub auto-update --help
 xkeen-sub backup --help
 xkeen-sub update --help
 xkeen-sub test --help
+xkeen-sub uxs --help
 xkeen-sub reinstall --help
 xkeen-sub uninstall --help
 ```

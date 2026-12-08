@@ -165,3 +165,33 @@ mod tests {
         assert!(validate_url("https://").is_err());
     }
 }
+
+/// Changes exactly one subscription field without prompting.
+pub fn edit_by_id(id: &str, name: Option<Option<String>>, url: Option<&str>) -> AppResult<()> {
+    if name.is_some() == url.is_some() {
+        return Err("Укажите ровно один параметр: --name, --clear-name или --url.".into());
+    }
+    let mut store = load_subscriptions()?;
+    let index = store.subscriptions.iter().position(|item| item.id == id)
+        .ok_or_else(|| format!("Подписка {id} не найдена."))?;
+
+    if let Some(name) = name {
+        let name = name.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+        crate::subscription_rename::rename_subscription(&mut store, index, name)?;
+        success(&format!("Имя подписки {id} изменено."));
+    } else if let Some(value) = url {
+        let normalized = crate::subscription_url::normalize_subscription_url(value.trim())
+            .map_err(|reason| format!("Некорректная ссылка подписки: {}", reason.add_prompt_message()))?;
+        if store.subscriptions.iter().enumerate().any(|(other_index, item)| {
+            other_index != index
+                && crate::subscription_url::normalize_subscription_url(item.url.trim())
+                    .map(|existing| existing == normalized).unwrap_or(false)
+        }) {
+            return Err("Такая ссылка уже используется другой подпиской.".into());
+        }
+        store.subscriptions[index].url = normalized;
+        save_subscriptions(&store)?;
+        success(&format!("Ссылка подписки {id} изменена."));
+    }
+    Ok(())
+}

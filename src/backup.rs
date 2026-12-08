@@ -586,7 +586,7 @@ fn run_menu() -> AppResult<bool> {
             "2" => change_mode()?,
             "3" => { if list_interactive()? { return Ok(true); } },
             "4" => create_full_backup()?,
-            "5" => delete_all_backups()?,
+            "5" => delete_all_backups(false)?,
             "6" => return Ok(false),
             "0" => return Ok(true),
             _ => error("Выберите пункт от 1 до 6 или 0 для выхода."),

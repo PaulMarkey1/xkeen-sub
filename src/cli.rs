@@ -137,6 +137,7 @@ fn run_blacklist(args: &[String]) -> AppResult<()> {
         [] => crate::blacklist::run_menu().map(|_| ()),
         [action] if action == "--help" || action == "help" => print_blacklist_help(),
         [action] if action == "list" => crate::blacklist::list_cli(),
+        [action, flag, id] if action == "show" && flag == "--sub" => crate::blacklist::show_subscription_cli(id),
         [action, rest @ ..] if action == "block" || action == "unblock" => {
             let (options, flags) = parse_args(rest, &["sub", "tags"], &[])?;
             if !flags.is_empty() { return Err("Неожиданный параметр чёрного списка.".into()); }
@@ -271,7 +272,8 @@ fn print_subscriptions_help() -> AppResult<()> {
 fn print_blacklist_help() -> AppResult<()> {
     title("BLACKLIST — ЧЁРНЫЙ СПИСОК");
     command_item("blacklist", "Открыть меню");
-    command_item("blacklist list", "Показать заблокированные подключения");
+    command_item("blacklist list", "Показать все заблокированные подключения");
+    command_item("blacklist show --sub sub1", "Показать все подключения подписки и их статус");
     command_item("blacklist block --sub sub1 --tags TAG1,TAG2", "Заблокировать подключения");
     command_item("blacklist unblock --sub sub1 --tags TAG1,TAG2", "Разблокировать подключения");
     println!();

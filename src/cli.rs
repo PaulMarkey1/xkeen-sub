@@ -313,7 +313,7 @@ fn print_auto_update_help() -> AppResult<()> {
     command_item("auto-update add --target all --daily 07:30", "Ежедневное расписание");
     command_item("auto-update add --target sub1 --interval 1,0,0 --first 08:00", "Интервал: дни,часы,минуты");
     command_item("auto-update add --target all --calendar 2 --time 07:30 --date 2026-12-10", "Календарный интервал");
-    command_item("auto-update edit --id 1 ...", "Изменить расписание (передать target и тип)");
+    command_item("auto-update edit --id 1 --target all --daily 07:30", "Изменить расписание и его цель");
     command_item("auto-update enable --id 1", "Включить расписание");
     command_item("auto-update disable --id 1", "Выключить расписание");
     command_item("auto-update delete --id 1", "Удалить расписание");

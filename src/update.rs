@@ -192,7 +192,7 @@ fn run_inner(
             log_auto_update_summary(&selected, &state, backup, false, summary_logged);
         }
         warning("Обновление остановлено. Файлы роутера не менялись.");
-        return Ok(());
+        return Err("Не удалось загрузить ни одну подписку; применение заблокировано.".into());
     }
     if state.processed == 0 {
         print_subscription_summary(&state);
@@ -203,7 +203,7 @@ fn run_inner(
             log_auto_update_summary(&selected, &state, backup, false, summary_logged);
         }
         warning("Не удалось обработать ни одну подписку. Конфигурация роутера осталась без изменений.");
-        return Ok(());
+        return Err("Ни одна подписка не прошла обработку; применение заблокировано.".into());
     }
 
     let mut blacklist = crate::blacklist::load()?;

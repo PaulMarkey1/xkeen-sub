@@ -541,7 +541,7 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
         [action] if action == "user-backup" || action == "full" => create_full_backup(),
         [action] if action == "clear" => delete_all_backups(false),
         [action, confirm] if action == "clear" && confirm == "--yes" => delete_all_backups(true),
-        [action, id] if action == "list" => show_record_menu(id).map(|_| ()),
+        [action, id] if action == "list" => show_record_cli(id),
         [action, value] if action == "limit" => {
             let limit = usize::try_from(parse_number(value, MIN_DAILY_LIMIT as u64, "дневной лимит")?)
                 .map_err(|_| "Дневной лимит слишком велик.")?;

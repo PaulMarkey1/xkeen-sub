@@ -14,6 +14,130 @@ const CONNECT_TIMEOUT_SECONDS: &str = "10";
 const TOTAL_TIMEOUT_SECONDS: &str = "30";
 const MAX_REDIRECTS: &str = "5";
 
+/// Attempts recovery only after curl reports a dynamic-linker symbol error.
+fn recover_curl_after_symbol_error(initial: &Output) -> Result<(), String> {
+    let initial_details = command_output_details(initial);
+    let versions = installed_curl_package_versions()?;
+    let curl_version = versions.get("curl").ok_or_else(|| {
+        format!("Не удалось определить установленную версию пакета curl.\n{initial_details}")
+    })?;
+    let libcurl_version = versions.get("libcurl").ok_or_else(|| {
+        format!("Не удалось определить установленную версию пакета libcurl.\n{initial_details}")
+    })?;
+
+    if curl_version == libcurl_version {
+        return Err(format!(
+            "Обнаружена ошибка динамической библиотеки curl, но версии пакетов совпадают ({curl_version}). Автоматическое обновление не выполнялось.\n{initial_details}\nДиагностика:\n{}",
+            collect_curl_diagnostics()
+        ));
+    }
+
+    eprintln!(
+        "Обнаружено расхождение версий curl ({curl_version}) и libcurl ({libcurl_version}). Обновляем пакеты по одному."
+    );
+
+    let update = Command::new("opkg").arg("update").output()
+        .map_err(|error| format!("Не удалось запустить opkg update: {error}"))?;
+    if !update.status.success() {
+        return Err(format!(
+            "Не удалось обновить списки пакетов Entware: {}\nИсходная ошибка curl: {initial_details}\nДиагностика:\n{}",
+            command_output_details(&update),
+            collect_curl_diagnostics()
+        ));
+    }
+
+    for package in ["libcurl", "curl"] {
+        eprintln!("Обновляем пакет {package}...");
+        let upgrade = Command::new("opkg").args(["upgrade", package]).output()
+            .map_err(|error| format!("Не удалось запустить opkg upgrade {package}: {error}"))?;
+        if !upgrade.status.success() {
+            eprintln!("Не удалось обновить {package}: {}", command_output_details(&upgrade));
+        }
+
+        let check = run_curl_version();
+        if check.as_ref().map(|output| output.status.success()).unwrap_or(false) {
+            eprintln!("curl снова запускается после обновления {package}.");
+            return Ok(());
+        }
+    }
+
+    let final_details = run_curl_version()
+        .map(|output| command_output_details(&output))
+        .unwrap_or_else(|error| error.to_string());
+    Err(format!(
+        "Не удалось восстановить curl после последовательной проверки пакетов libcurl и curl.\nИсходная ошибка: {initial_details}\nПоследняя ошибка: {final_details}\nДиагностика:\n{}",
+        collect_curl_diagnostics()
+    ))
+}
+
+fn installed_curl_package_versions() -> Result<std::collections::BTreeMap<String, String>, String> {
+    let output = Command::new("opkg").arg("list-installed").output()
+        .map_err(|error| format!("Не удалось получить список установленных пакетов Entware: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("opkg list-installed завершился с ошибкой: {}", command_output_details(&output)));
+    }
+
+    let mut versions = std::collections::BTreeMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.split_whitespace();
+        let Some(package) = fields.next() else { continue };
+        let Some(_) = fields.next() else { continue };
+        let Some(version) = fields.next() else { continue };
+        if package == "curl" || package == "libcurl" {
+            versions.insert(package.to_owned(), version.to_owned());
+        }
+    }
+    Ok(versions)
+}
+
+fn is_dynamic_symbol_error(output: &Output) -> bool {
+    let details = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    ).to_ascii_lowercase();
+    details.contains("symbol lookup error") || details.contains("undefined symbol")
+}
+
+fn run_curl_version() -> std::io::Result<Output> {
+    Command::new("curl").arg("--version").output()
+}
+
+fn command_output_details(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    match (stderr.is_empty(), stdout.is_empty()) {
+        (false, false) => format!("stderr: {stderr}; stdout: {stdout}"),
+        (false, true) => format!("stderr: {stderr}"),
+        (true, false) => format!("stdout: {stdout}"),
+        (true, true) => "Утилита завершилась с ошибкой без диагностического сообщения.".to_owned(),
+    }
+}
+
+fn collect_curl_diagnostics() -> String {
+    const SCRIPT: &str = r#"
+echo "PATH=$PATH"
+echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+echo "curl path: $(command -v curl 2>/dev/null || echo not-found)"
+echo "installed packages:"
+opkg list-installed 2>/dev/null | grep -E '^(curl|libcurl) ' || true
+echo "libcurl files:"
+find /opt/lib /opt/usr/lib -name 'libcurl.so*' -print 2>/dev/null
+"#;
+    Command::new("sh")
+        .args(["-c", SCRIPT])
+        .output()
+        .map(|output| {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if text.is_empty() {
+                "Не удалось получить сведения об окружении.".to_owned()
+            } else {
+                text
+            }
+        })
+        .unwrap_or_else(|error| format!("Не удалось собрать диагностику: {error}"))
+}
+
 /// Downloads a subscription response and returns its raw bytes.
 ///
 /// HTTP errors, transport errors, missing download tools, and empty
@@ -25,9 +149,18 @@ pub fn download_subscription(subscription: &Subscription) -> AppResult<Vec<u8>> 
     })?;
 
     let output = if command_exists("curl") {
-        run_curl(&subscription.url).map_err(|error| {
+        let first_attempt = run_curl(&subscription.url).map_err(|error| {
             format!("Не удалось запустить curl для подписки {}: {error}", subscription.id)
-        })?
+        })?;
+        if !first_attempt.status.success() && is_dynamic_symbol_error(&first_attempt) {
+            recover_curl_after_symbol_error(&first_attempt)
+                .map_err(|error| format!("Не удалось восстановить curl для подписки {}: {error}", subscription.id))?;
+            run_curl(&subscription.url).map_err(|error| {
+                format!("Не удалось повторно запустить curl для подписки {}: {error}", subscription.id)
+            })?
+        } else {
+            first_attempt
+        }
     } else if command_exists("wget") {
         run_wget(&subscription.url).map_err(|error| {
             format!("Не удалось запустить wget для подписки {}: {error}", subscription.id)
@@ -85,3 +218,19 @@ fn run_wget(url: &str) -> std::io::Result<Output> {
 }
 
 
+
+#[cfg(test)]
+mod curl_recovery_detection_tests {
+    use super::is_dynamic_symbol_error;
+    use std::process::Command;
+
+    #[test]
+    fn recognizes_only_dynamic_linker_symbol_errors() {
+        let mut output = Command::new("sh").args(["-c", "echo 'curl: symbol lookup error: undefined symbol: curl_multi_notify_enable' >&2; exit 127"]).output().unwrap();
+        assert!(is_dynamic_symbol_error(&output));
+        output = Command::new("sh").args(["-c", "echo 'curl: (28) Operation timed out' >&2; exit 28"]).output().unwrap();
+        assert!(!is_dynamic_symbol_error(&output));
+        output = Command::new("sh").args(["-c", "echo 'HTTP 403 Forbidden' >&2; exit 22"]).output().unwrap();
+        assert!(!is_dynamic_symbol_error(&output));
+    }
+}

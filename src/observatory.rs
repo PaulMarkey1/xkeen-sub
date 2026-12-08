@@ -98,10 +98,85 @@ pub fn prepare_observatory_with_interval(
     Ok(updated)
 }
 
+/// Updates selectors while preserving an existing probe interval.
+/// The supplied interval is used only when a new Observatory object must be created.
+pub fn prepare_observatory_preserving_interval(
+    documents: &mut Vec<(String, Value)>,
+    tags: &[String],
+    default_probe_interval: &str,
+) -> AppResult<Vec<ObservatoryUpdate>> {
+    let selector = Value::Array(tags.iter().cloned().map(Value::String).collect());
+    let mut updated = Vec::new();
+
+    for (file_name, document) in documents.iter_mut() {
+        let Some(root) = document.as_object_mut() else { continue };
+        for key in OBSERVATORY_KEYS {
+            let Some(value) = root.get_mut(key) else { continue };
+            let object = value.as_object_mut().ok_or_else(|| {
+                format!("Объект {key} в файле {file_name} должен быть JSON-объектом.")
+            })?;
+            object.insert("subjectSelector".to_owned(), selector.clone());
+            updated.push(ObservatoryUpdate {
+                file_name: file_name.clone(),
+                object_name: key.to_owned(),
+                created: false,
+            });
+        }
+    }
+
+    if !updated.is_empty() {
+        return Ok(updated);
+    }
+
+    let observatory = json!({
+        "subjectSelector": selector,
+        "probeUrl": "https://www.google.com/generate_204",
+        "probeInterval": default_probe_interval,
+        "enableConcurrency": true
+    });
+    if let Some((file_name, document)) = documents.iter_mut()
+        .find(|(file_name, _)| file_name.as_str() == "observatory.json")
+    {
+        let root = document.as_object_mut()
+            .ok_or("Корень файла observatory.json должен быть JSON-объектом.")?;
+        root.insert("observatory".to_owned(), observatory);
+        updated.push(ObservatoryUpdate {
+            file_name: file_name.clone(),
+            object_name: "observatory".to_owned(),
+            created: true,
+        });
+    } else {
+        documents.push(("observatory.json".to_owned(), json!({ "observatory": observatory })));
+        updated.push(ObservatoryUpdate {
+            file_name: "observatory.json".to_owned(),
+            object_name: "observatory".to_owned(),
+            created: true,
+        });
+    }
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::prepare_observatory;
     use serde_json::json;
+
+    #[test]
+    fn preserving_interval_keeps_existing_custom_value() {
+        let mut docs = vec![("observatory.json".to_owned(), json!({
+            "observatory": {"subjectSelector": ["old"], "probeInterval": "37s"}
+        }))];
+        super::prepare_observatory_preserving_interval(&mut docs, &["new".to_owned()], "10s").unwrap();
+        assert_eq!(docs[0].1["observatory"]["probeInterval"], "37s");
+        assert_eq!(docs[0].1["observatory"]["subjectSelector"], json!(["new"]));
+    }
+
+    #[test]
+    fn preserving_interval_uses_mode_default_only_for_new_object() {
+        let mut docs = vec![("routing.json".to_owned(), json!({"routing": {}}))];
+        super::prepare_observatory_preserving_interval(&mut docs, &["node".to_owned()], "10s").unwrap();
+        assert_eq!(docs[1].1["observatory"]["probeInterval"], "10s");
+    }
 
     #[test]
     fn updates_existing_observatory_and_preserves_other_fields() {

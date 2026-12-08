@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fs;
+use std::path::Path;
 use std::collections::HashSet;
 
 use serde_json::Value;
@@ -52,17 +53,46 @@ pub(crate) fn delete_subscription(
             ),
         )?;
 
+        let schedule_path = Path::new("/opt/etc/xkeen-sub/auto-update.json");
+        let schedule_existed = schedule_path.is_file();
+        if schedule_existed && !backup.verify_original(schedule_path)? {
+            return Err("Файл расписаний автообновления изменился после создания резервной копии. Удаление остановлено.".into());
+        }
+
+        // Remap schedules before applying the subscription deletion. If either
+        // this step or the configuration transaction fails, restore the original
+        // schedule file from the same full snapshot.
+        if let Err(remap_error) = crate::auto_update::remap_subscription_ids(&selected_id, &id_mapping) {
+            if schedule_existed {
+                if let Err(rollback_error) = restore_schedule_snapshot(&mut backup, schedule_path) {
+                    return Err(format!("Не удалось обновить расписания: {remap_error}; откат расписаний также не удался: {rollback_error}").into());
+                }
+            }
+            return Err(remap_error);
+        }
+
         let mut blacklist = crate::blacklist::load()?;
         blacklist.remap_after_deletion(&selected_id, &id_mapping);
-        let applied = crate::update_configuration::rebuild_configuration_with_blacklist(
+        let applied = match crate::update_configuration::rebuild_configuration_with_blacklist(
             &store.subscriptions, &state, &mut backup, &store, &blacklist
-        )?;
+        ) {
+            Ok(applied) => applied,
+            Err(error) => {
+                if schedule_existed {
+                    if let Err(rollback_error) = restore_schedule_snapshot(&mut backup, schedule_path) {
+                        return Err(format!("Удаление не выполнено: {error}; откат расписаний также не удался: {rollback_error}").into());
+                    }
+                }
+                return Err(error);
+            }
+        };
         if !applied {
+            if schedule_existed {
+                restore_schedule_snapshot(&mut backup, schedule_path)?;
+            }
             error("Удаление отменено: итоговая конфигурация не прошла проверку Xray. Исходные файлы сохранены.");
             return Err("Удаление отменено: проверка итоговой конфигурации Xray не пройдена.".into());
         }
-
-        crate::auto_update::remap_subscription_ids(&selected_id, &id_mapping)?;
 
         backup.event(
             "DELETE",
@@ -271,3 +301,10 @@ fn subscription_is_active(active_numbers: &HashSet<u64>, number: u64, baseline_e
 fn subscription_is_in_outbounds(outbounds: &[Value], number: u64) -> bool {
     subscription_numbers_in_outbounds(outbounds).contains(&number)
 }
+
+fn restore_schedule_snapshot(backup: &mut BackupSession, path: &Path) -> AppResult<()> {
+    backup.restore_original(path)?;
+    crate::auto_update::refresh_cron()?;
+    Ok(())
+}
+

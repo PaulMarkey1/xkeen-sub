@@ -17,6 +17,10 @@ const CONFIG_FILE: &str = "/opt/etc/xkeen-sub/config.json";
 const REPO: &str = "PaulMarkey1/xkeen-sub";
 
 pub fn update() -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите обновление программы позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите обновление программы позже.")?;
     let executable = std::env::current_exe()?;
     let asset = detect_asset()?;
     let current_version = env!("XKEEN_SUB_VERSION");
@@ -197,6 +201,10 @@ pub fn reinstall() -> AppResult<()> {
         }
     };
 
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите переустановку позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите переустановку позже.")?;
     let (tag, _, url) = &choices[selected];
     let temporary = temporary_path(&executable, "reinstall");
     info(&format!("Вы выбрали версию {tag}."));
@@ -255,6 +263,10 @@ pub fn reinstall() -> AppResult<()> {
 }
 
 pub fn uninstall() -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите удаление позже.")?;
     let executable = std::env::current_exe()?;
     let subscriptions_path = Path::new(SUBSCRIPTIONS_FILE);
     let config_path = Path::new(CONFIG_FILE);
@@ -297,6 +309,10 @@ pub fn uninstall() -> AppResult<()> {
         }
     }
 
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите удаление позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите удаление позже.")?;
     if delete_subscriptions {
         remove_if_exists(subscriptions_path)?;
     }
@@ -504,6 +520,10 @@ mod architecture_tests {
 
 /// Reinstalls an exact release tag without an interactive version picker.
 pub fn reinstall_tag(tag: &str) -> AppResult<()> {
+    let _tick = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-auto-update-tick.lock")?
+        .ok_or("Сейчас выполняется автообновление по расписанию. Повторите переустановку позже.")?;
+    let _update = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление конфигурации. Повторите переустановку позже.")?;
     if tag.trim().is_empty() {
         return Err("Не указан тег релиза.".into());
     }

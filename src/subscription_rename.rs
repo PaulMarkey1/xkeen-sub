@@ -27,6 +27,8 @@ pub(crate) fn rename_subscription(
     index: usize,
     requested_name: Option<String>,
 ) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите переименование позже.")?;
     if index >= store.subscriptions.len() {
         return Err("Выбранная подписка больше не существует.".into());
     }

@@ -422,6 +422,12 @@ pub(crate) fn tick() -> AppResult<()> {
     Ok(())
 }
 
+pub(crate) fn reset_cli() -> AppResult<()> {
+    let _update = crate::update_lock::FileLock::acquire(UPDATE_LOCK)?
+        .ok_or("Сейчас выполняется обновление подписок. Повторите сброс после его завершения.")?;
+    reset_after_update()
+}
+
 pub(crate) fn reset_after_update() -> AppResult<()> {
     let Some(mut state) = load_forced_selection()? else {
         return Ok(());
@@ -829,7 +835,7 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
             show_forced_status()
         }
         [action] if action == "reset" => {
-            reset_after_update()?;
+            reset_cli()?;
             success("Принудительный выбор снят. Восстановлен автоматический режим.");
             Ok(())
         }

@@ -149,13 +149,17 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
     // The API inbound must be routed to a freedom outbound. Do not overwrite
     // unrelated outbounds or routing rules from a user's existing config.
     let api_outbound_tag = api_tag.clone();
-    if !documents.iter().any(|(_, doc)| {
+    let outbound_exists = documents.iter().any(|(_, doc)| {
         doc.get("outbounds").and_then(Value::as_array).into_iter().flatten().any(|item|
             item.get("tag").and_then(Value::as_str) == Some(api_outbound_tag.as_str())
                 && item.get("protocol").and_then(Value::as_str) == Some("freedom"))
-    }) {
-        let root = documents[api_index].1.as_object_mut()
-            .ok_or("Корень API-конфигурации должен быть объектом.")?;
+    });
+    if !outbound_exists {
+        let outbound_index = documents.iter().position(|(_, doc)|
+            doc.get("outbounds").and_then(Value::as_array).is_some()
+        ).unwrap_or(api_index);
+        let root = documents[outbound_index].1.as_object_mut()
+            .ok_or("Корень файла исходящих подключений должен быть объектом.")?;
         if !root.get("outbounds").map(Value::is_array).unwrap_or(false) {
             root.insert("outbounds".to_owned(), json!([]));
         }
@@ -165,21 +169,28 @@ fn ensure_api(documents: &mut Vec<(String, Value)>, api_port: u16) -> AppResult<
     }
 
     let mut route_found = false;
-    for (_, document) in documents.iter_mut() {
-        if let Some(rules) = document.get_mut("routing").and_then(|routing| routing.get_mut("rules")).and_then(Value::as_array_mut) {
-            if rules.iter().any(|rule| {
-                rule.get("inboundTag").and_then(Value::as_array).map(|tags|
-                    tags.iter().any(|tag| tag.as_str() == Some(api_tag.as_str()))).unwrap_or(false)
-                    && rule.get("outboundTag").and_then(Value::as_str) == Some(api_tag.as_str())
-            }) {
-                route_found = true;
-                break;
+    let mut routing_index = None;
+    for (index, (_, document)) in documents.iter_mut().enumerate() {
+        if let Some(routing) = document.get_mut("routing").and_then(Value::as_object_mut) {
+            if routing_index.is_none() {
+                routing_index = Some(index);
+            }
+            if let Some(rules) = routing.get_mut("rules").and_then(Value::as_array_mut) {
+                if rules.iter().any(|rule| {
+                    rule.get("inboundTag").and_then(Value::as_array).map(|tags|
+                        tags.iter().any(|tag| tag.as_str() == Some(api_tag.as_str()))).unwrap_or(false)
+                        && rule.get("outboundTag").and_then(Value::as_str) == Some(api_tag.as_str())
+                }) {
+                    route_found = true;
+                    break;
+                }
             }
         }
     }
     if !route_found {
-        let root = documents[api_index].1.as_object_mut()
-            .ok_or("Корень API-конфигурации должен быть объектом.")?;
+        let target_index = routing_index.unwrap_or(api_index);
+        let root = documents[target_index].1.as_object_mut()
+            .ok_or("Корень файла маршрутизации должен быть объектом.")?;
         if !root.get("routing").map(Value::is_object).unwrap_or(false) {
             root.insert("routing".to_owned(), json!({}));
         }

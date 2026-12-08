@@ -21,6 +21,8 @@ pub(crate) fn delete_subscription(
     mut store: SubscriptionStore,
     index: usize,
 ) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите удаление позже.")?;
     if index >= store.subscriptions.len() {
         return Err("Выбранная подписка больше не существует.".into());
     }

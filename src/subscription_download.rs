@@ -14,6 +14,77 @@ const CONNECT_TIMEOUT_SECONDS: &str = "10";
 const TOTAL_TIMEOUT_SECONDS: &str = "30";
 const MAX_REDIRECTS: &str = "5";
 
+/// Verifies that the selected download utility can start and load its runtime libraries.
+///
+/// This check runs once before subscription processing, so a broken curl
+/// installation is reported before attempting each individual download.
+pub(crate) fn check_download_tool() -> AppResult<()> {
+    if command_exists("curl") {
+        let output = Command::new("curl").arg("--version").output()
+            .map_err(|error| format!("Не удалось запустить curl для предварительной проверки: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+
+        let details = command_output_details(&output);
+        let diagnostics = collect_curl_diagnostics();
+        return Err(format!(
+            "Обнаружен curl, но он не проходит проверку запуска (curl --version, код {}). {}\\nДиагностика окружения:\\n{}",
+            output.status, details, diagnostics
+        ).into());
+    }
+
+    if command_exists("wget") {
+        let output = Command::new("wget").arg("--version").output()
+            .map_err(|error| format!("Не удалось запустить wget для предварительной проверки: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        return Err(format!(
+            "Обнаружен wget, но он не проходит проверку запуска (wget --version, код {}). {}",
+            output.status,
+            command_output_details(&output)
+        ).into());
+    }
+
+    Err("Для загрузки подписок требуется curl или wget.".into())
+}
+
+fn command_output_details(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    match (stderr.is_empty(), stdout.is_empty()) {
+        (false, false) => format!("stderr: {stderr}; stdout: {stdout}"),
+        (false, true) => format!("stderr: {stderr}"),
+        (true, false) => format!("stdout: {stdout}"),
+        (true, true) => "Утилита завершилась с ошибкой без диагностического сообщения.".to_owned(),
+    }
+}
+
+fn collect_curl_diagnostics() -> String {
+    const SCRIPT: &str = r#"
+echo "PATH=$PATH"
+echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+echo "curl path: $(command -v curl 2>/dev/null || echo not-found)"
+echo "installed packages:"
+opkg list-installed 2>/dev/null | grep -E '^(curl|libcurl) ' || true
+echo "libcurl files:"
+find /opt/lib /opt/usr/lib -name 'libcurl.so*' -print 2>/dev/null
+"#;
+    Command::new("sh")
+        .args(["-c", SCRIPT])
+        .output()
+        .map(|output| {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if text.is_empty() {
+                "Не удалось получить сведения об окружении.".to_owned()
+            } else {
+                text
+            }
+        })
+        .unwrap_or_else(|error| format!("Не удалось собрать диагностику: {error}"))
+}
+
 /// Downloads a subscription response and returns its raw bytes.
 ///
 /// HTTP errors, transport errors, missing download tools, and empty

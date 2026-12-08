@@ -669,7 +669,6 @@ mod api_tests {
     }
 
     #[test]
-    #[test]
     fn avoids_existing_non_api_outbound_tag_collision() {
         let mut docs = vec![(
             "04_outbounds.json".to_owned(),

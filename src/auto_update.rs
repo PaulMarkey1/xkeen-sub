@@ -249,6 +249,42 @@ fn sync_cron(enabled: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// Removes only xkeen-sub's cron line. Used before uninstalling the binary;
+/// user schedules remain on disk and can be re-enabled after reinstall.
+pub(crate) fn remove_cron_entry() -> AppResult<()> {
+    if !crate::system::command_exists("crontab") {
+        return Ok(());
+    }
+    let output = Command::new("crontab").arg("-l").output()?;
+    let current = if output.status.success() {
+        String::from_utf8(output.stdout)?
+    } else {
+        let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        if message.contains("no crontab") || message.contains("нет crontab")
+            || (message.contains("can't open") && message.contains("root"))
+            || message.contains("no such file or directory") {
+            String::new()
+        } else {
+            return Err(format!("Не удалось прочитать crontab перед удалением: {}", message.trim()).into());
+        }
+    };
+    let lines: Vec<String> = current.lines()
+        .filter(|line| !line.contains(MARKER))
+        .map(str::to_owned)
+        .collect();
+    let mut content = lines.join("\n");
+    if !content.is_empty() { content.push('\n'); }
+    let temp = format!("/opt/etc/xkeen-sub/crontab-uninstall.tmp.{}", std::process::id());
+    fs::write(&temp, content)?;
+    let result = Command::new("crontab").arg(&temp).output();
+    let _ = fs::remove_file(&temp);
+    let result = result?;
+    if !result.status.success() {
+        return Err(format!("Не удалось удалить задачу xkeen-sub из crontab: {}", String::from_utf8_lossy(&result.stderr).trim()).into());
+    }
+    Ok(())
+}
+
 fn ensure_cron() -> AppResult<()> {
     if !crate::system::command_exists("cron") && !crate::system::command_exists("crond") {
         return Err("Не найден демон cron. Установите пакет cron в Entware.".into());

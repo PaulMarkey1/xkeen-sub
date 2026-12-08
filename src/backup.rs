@@ -154,7 +154,7 @@ impl BackupSession {
             return Err("Полный снимок неполон: не удалось загрузить индексы файлов и метаданных.".into());
         }
         self.snapshot_complete = true;
-        self.event("SNAPSHOT", &format!("FULL_V1 files={saved}"))?;
+        self.event("SNAPSHOT", &format!("FULL_V2 files={saved}"))?;
         self.event("SNAPSHOT", "Полный снимок рабочих конфигураций Xray и данных подписок создан и проверен.")?;
         Ok(())
     }
@@ -884,13 +884,28 @@ fn restore_record(record: &BackupRecord, confirmed: bool) -> AppResult<()> {
 }
 
 fn read_full_snapshot_file_count(log_path: &Path) -> Option<usize> {
+    read_full_snapshot_version(log_path).and_then(|_| {
+        fs::read_to_string(log_path).ok()?.lines().find_map(|line| {
+            let value = line.split_once("SNAPSHOT: FULL_V1 files=")
+                .or_else(|| line.split_once("SNAPSHOT: FULL_V2 files="))?.1;
+            value.trim().parse::<usize>().ok()
+        })
+    })
+}
+
+fn read_full_snapshot_version(log_path: &Path) -> Option<u8> {
     fs::read_to_string(log_path).ok()?.lines().find_map(|line| {
-        let (_, value) = line.split_once("SNAPSHOT: FULL_V1 files=")?;
-        value.trim().parse::<usize>().ok()
+        if line.contains("SNAPSHOT: FULL_V2 files=") { Some(2) }
+        else if line.contains("SNAPSHOT: FULL_V1 files=") { Some(1) }
+        else { None }
     })
 }
 
 fn is_full_snapshot_path(path: &Path) -> bool {
+    is_full_snapshot_path_for_version(path, 2)
+}
+
+fn is_full_snapshot_path_for_version(path: &Path, version: u8) -> bool {
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) { return false; }
     let xray_root = Path::new("/opt/etc/xray/configs");
     let xray_backups = Path::new(XRAY_BACKUP_DIR);
@@ -898,14 +913,16 @@ fn is_full_snapshot_path(path: &Path) -> bool {
         || path == Path::new(SUBSCRIPTIONS_FILE)
         || path == Path::new(USER_ARCHIVE_FILE)
         || path == Path::new(BLACKLIST_FILE)
-        || path == Path::new(AUTO_UPDATE_FILE)
+        || (version >= 2 && path == Path::new(AUTO_UPDATE_FILE))
         || path.starts_with(Path::new(BASELINE_DIR))
 }
 
 fn validate_full_snapshot(record: &BackupRecord) -> AppResult<Vec<(PathBuf, PathBuf)>> {
     let log = record.path.join("log.txt");
+    let version = read_full_snapshot_version(&log)
+        .ok_or("В записи отсутствует подтверждение полного снимка FULL_V1/FULL_V2.")?;
     let count = read_full_snapshot_file_count(&log)
-        .ok_or("В записи отсутствует подтверждение полного снимка FULL_V1.")?;
+        .ok_or("В записи отсутствует корректное количество файлов полного снимка.")?;
     let mappings = read_file_mappings(&log)?;
     let metadata_map = read_file_metadata_map(&log)?;
     if mappings.len() != count || mappings.is_empty() || metadata_map.len() != count {
@@ -923,7 +940,7 @@ fn validate_full_snapshot(record: &BackupRecord) -> AppResult<Vec<(PathBuf, Path
         }
     }
     for (source, stored) in &mappings {
-        if !is_full_snapshot_path(source) || !sources.insert(source.clone()) {
+        if !is_full_snapshot_path_for_version(source, version) || !sources.insert(source.clone()) {
             return Err(format!("Недопустимый или повторяющийся путь снимка: {}", source.display()).into());
         }
         validate_relative_path(stored)?;
@@ -949,6 +966,8 @@ fn validate_full_snapshot(record: &BackupRecord) -> AppResult<Vec<(PathBuf, Path
 }
 
 fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
+    let version = read_full_snapshot_version(&record.path.join("log.txt"))
+        .ok_or("Не удалось определить версию полного снимка.")?;
     let mappings = validate_full_snapshot(record)?;
     let log = record.path.join("log.txt");
     let metadata_map = read_file_metadata_map(&log)?;
@@ -961,8 +980,10 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
         .collect::<Result<_, _>>()?;
 
     for extra in current_paths.difference(&snapshot_paths) {
-        if !is_full_snapshot_path(extra) {
-            return Err(format!("Недопустимый путь удаления: {}", extra.display()).into());
+        if !is_full_snapshot_path_for_version(extra, version) {
+            // Files introduced after an older snapshot format was created
+            // were never captured by that snapshot and must be preserved.
+            continue;
         }
         fs::remove_file(extra)
             .map_err(|error| format!("Не удалось удалить лишний файл {}: {error}", extra.display()))?;

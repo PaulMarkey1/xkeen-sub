@@ -182,17 +182,21 @@ pub fn download_subscription(subscription: &Subscription) -> AppResult<Vec<u8>> 
         return Err(message.into());
     }
 
-    if output.stdout.len() > MAX_SUBSCRIPTION_BYTES {
-        return Err(format!(
-            "Подписка {} вернула слишком большой ответ ({} байт; предел {} байт).",
-            subscription.id, output.stdout.len(), MAX_SUBSCRIPTION_BYTES
-        ).into());
-    }
+    validate_response_size(output.stdout.len(), &subscription.id)?;
     if output.stdout.is_empty() {
         return Err(format!("Подписка {} вернула пустой ответ.", subscription.id).into());
     }
 
     Ok(output.stdout)
+}
+
+fn validate_response_size(size: usize, subscription_id: &str) -> AppResult<()> {
+    if size > MAX_SUBSCRIPTION_BYTES {
+        return Err(format!(
+            "Подписка {subscription_id} вернула слишком большой ответ ({size} байт; предел {MAX_SUBSCRIPTION_BYTES} байт)."
+        ).into());
+    }
+    Ok(())
 }
 
 fn run_curl(url: &str) -> std::io::Result<Output> {
@@ -234,6 +238,12 @@ fn run_wget(url: &str) -> std::io::Result<Output> {
 mod curl_recovery_detection_tests {
     use super::is_dynamic_symbol_error;
     use std::process::Command;
+
+    #[test]
+    fn rejects_subscription_response_above_memory_limit() {
+        assert!(super::validate_response_size(super::MAX_SUBSCRIPTION_BYTES, "sub1").is_ok());
+        assert!(super::validate_response_size(super::MAX_SUBSCRIPTION_BYTES + 1, "sub1").is_err());
+    }
 
     #[test]
     fn recognizes_only_dynamic_linker_symbol_errors() {

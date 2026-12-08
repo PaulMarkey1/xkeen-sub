@@ -7,7 +7,6 @@ use serde_json::Value;
 use crate::backup::{BackupSession, BackupSource};
 use crate::blacklist::BlacklistStore;
 use crate::balancer::{prepare_balancers, BalancerCase, BalancerPreparation, PROGRAM_BALANCER_TAG};
-use crate::observatory::prepare_observatory_with_interval;
 use crate::subscriptions::{Subscription, SubscriptionStore};
 use crate::terminal::{error, info, success, title, warning, ProgressBar};
 use crate::update_state::{PreparedSubscription, RunState};

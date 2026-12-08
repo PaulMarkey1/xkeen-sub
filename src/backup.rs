@@ -1052,6 +1052,13 @@ fn restore_full_snapshot_record(record: &BackupRecord, confirmed: bool) -> AppRe
         safety.event("RESTORE",&format!("Ошибка запуска XKeen: {error}; откат: {msg}; запуск после отката: {restart}"))?;
         return Err(format!("Не удалось запустить XKeen: {error}; откат: {msg}").into());
     }
+    if let Err(error)=crate::current_connection::clear_after_restore() {
+        let rollback=apply_full_snapshot(&safety_record);
+        let restart=crate::update_apply::start_xkeen_after_restore_rollback(&mut safety);
+        let msg=rollback.as_ref().map(|_|"успешно".to_owned()).unwrap_or_else(|e|format!("ошибка: {e}"));
+        safety.event("RESTORE",&format!("Не удалось очистить ручной выбор/обновить cron: {error}; откат: {msg}; запуск после отката: {restart}"))?;
+        return Err(format!("Не удалось завершить восстановление: {error}; откат: {msg}").into());
+    }
     safety.event("RESTORE",&format!("Полный снимок {} восстановлен и проверен.",record.id))?;
     match load_settings().and_then(|settings|prune_records(&settings,safety.id())) {
         Ok(n) if n>0=>safety.event("RETENTION",&format!("После восстановления удалено старых записей: {n}."))?,
@@ -1130,6 +1137,7 @@ fn restore_legacy_record(record: &BackupRecord, confirmed: bool) -> AppResult<()
             }
         }
         crate::update_apply::restart_xkeen_after_restore(&mut safety)?;
+        crate::current_connection::clear_after_restore()?;
         Ok(())
     })();
 

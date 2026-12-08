@@ -203,6 +203,7 @@ fn prepare_configuration(
         // Keep the three existing selectors intact until the helper Xray has
         // returned enough information to choose the new main/reserve nodes.
         docs[routing_index].value = original_routing;
+        let previous_selectors = managed_advanced_selectors(&docs[routing_index].value);
         let repaired_balancers = crate::balancer::reconcile_managed_balancers(
             &mut docs[routing_index].value, balancing_mode
         )?;
@@ -244,8 +245,17 @@ fn prepare_configuration(
             observatory_tags = vec![main_tag.clone(), reserve_tag.clone(), rest_tag.clone()];
             observatory_tags.dedup();
             advanced_selectors_applied = true;
+            for (tag, label, new_value) in [
+                (crate::balancer::PROGRAM_BALANCER_TAG, "Основной", main_tag.as_str()),
+                (crate::balancer::RESERVE_BALANCER_TAG, "Резервный", reserve_tag.as_str()),
+                (crate::balancer::REST_BALANCER_TAG, "Третий", rest_tag.as_str()),
+            ] {
+                let previous = previous_selectors.get(tag).cloned().unwrap_or_else(|| "не назначен".to_owned());
+                let change = if previous == new_value { "без замены".to_owned() } else { format!("{previous} → {new_value}") };
+                backup.event("BALANCER", &format!("{label} балансировщик ({tag}): {change}."))?;
+            }
             backup.event("BALANCER", &format!(
-                "Advanced по результатам speed test: основной {}; резервный {}; третий {}. Не занятые позиции заполнены freedom.",
+                "Advanced: speed test завершён. Назначены основной {}; резервный {}; третий {}. Не занятые позиции заполнены freedom.",
                 main_tag, reserve_tag, rest_tag
             ))?;
         }
@@ -434,6 +444,28 @@ fn apply_configuration(
         success("Готово! Файлы обновлены и проверены, XKeen запущен.");
     }
     Ok(validation.is_ok())
+}
+
+
+fn managed_advanced_selectors(document: &Value) -> BTreeMap<String, String> {
+    let mut selectors = BTreeMap::new();
+    let Some(balancers) = document.get("routing").and_then(|routing| routing.get("balancers")).and_then(Value::as_array) else {
+        return selectors;
+    };
+    for balancer in balancers {
+        let Some(tag) = balancer.get("tag").and_then(Value::as_str) else { continue };
+        if ![
+            crate::balancer::PROGRAM_BALANCER_TAG,
+            crate::balancer::RESERVE_BALANCER_TAG,
+            crate::balancer::REST_BALANCER_TAG,
+        ].contains(&tag) { continue; }
+        let selector = balancer.get("selector").and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "не назначен".to_owned());
+        selectors.insert(tag.to_owned(), selector);
+    }
+    selectors
 }
 
 fn updated_groups(prepared: &[PreparedSubscription]) -> BTreeMap<u64, Vec<Value>> {

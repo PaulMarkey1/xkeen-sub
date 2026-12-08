@@ -66,3 +66,11 @@ pub fn run() -> AppResult<bool> {
         }
     }
 }
+
+/// Deletes a subscription by its stable ID without asking for an interactive selection.
+pub fn delete_by_id(id: &str) -> AppResult<()> {
+    let store = load_subscriptions()?;
+    let index = store.subscriptions.iter().position(|item| item.id == id)
+        .ok_or_else(|| format!("Подписка {id} не найдена."))?;
+    delete_subscription(store, index)
+}

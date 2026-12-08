@@ -1819,12 +1819,6 @@ mod tests {
 }
 
 
-impl Drop for BackupSession {
-    fn drop(&mut self) {
-        let _ = &self.path;
-    }
-}
-
 fn show_record_cli(id: &str) -> AppResult<()> {
     let record = find_record(id)?;
     let summary = read_summary(&record.path.join("log.txt"));

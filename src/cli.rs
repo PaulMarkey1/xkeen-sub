@@ -358,3 +358,41 @@ fn print_uninstall_help() -> AppResult<()> {
     command_item("uninstall --yes --delete-subscriptions", "Удалить также sub.json");
     Ok(())
 }
+
+#[cfg(test)]
+mod cli_argument_tests {
+    use super::parse_args;
+
+    #[test]
+    fn parses_value_options_and_boolean_flags() {
+        let args = ["--url", "https://example.com/sub", "--name", "Home", "--update-now"]
+            .iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        let (values, flags) = parse_args(&args, &["url", "name"], &["update-now"]).unwrap();
+        assert_eq!(values.get("url").map(String::as_str), Some("https://example.com/sub"));
+        assert_eq!(values.get("name").map(String::as_str), Some("Home"));
+        assert!(flags.contains("update-now"));
+    }
+
+    #[test]
+    fn rejects_unknown_options() {
+        let args = ["--url", "https://example.com/sub", "--force"]
+            .iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(parse_args(&args, &["url"], &[]).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_values() {
+        let args = ["--url"].iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(parse_args(&args, &["url"], &[]).is_err());
+    }
+
+    #[test]
+    fn rejects_repeated_options_and_flags() {
+        let values = ["--id", "sub1", "--id", "sub2"]
+            .iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(parse_args(&values, &["id"], &[]).is_err());
+        let flags = ["--yes", "--yes"].iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        assert!(parse_args(&flags, &[], &["yes"]).is_err());
+    }
+}
+

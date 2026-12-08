@@ -28,3 +28,21 @@ pub fn run_menu() -> AppResult<()> {
         }
     }
 }
+
+/// Runs a balancing-mode action without prompting.
+pub fn run_command(args: &[String]) -> AppResult<()> {
+    match args {
+        [] => run_menu(),
+        [action] if action == "show" || action == "status" => {
+            info(&format!("Текущий режим: {}", crate::balancer_mode_switch::current_mode_label()));
+            Ok(())
+        }
+        [action] if action == "simple" => crate::balancer_mode_switch::switch_mode(BalancingMode::Simple),
+        [action] if action == "advanced" => crate::balancer_mode_switch::switch_mode(BalancingMode::Advanced),
+        [action] if action == "custom" => {
+            info("Пользовательский режим определяется автоматически и не устанавливается отдельной командой.");
+            Ok(())
+        }
+        _ => Err("Использование: balancers [show|simple|advanced|custom].".into()),
+    }
+}

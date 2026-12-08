@@ -21,13 +21,14 @@ pub(crate) fn delete_subscription(
     mut store: SubscriptionStore,
     index: usize,
 ) -> AppResult<()> {
+    let selected_id = store.subscriptions.get(index)
+        .map(|item| item.id.clone())
+        .ok_or("Выбранная подписка больше не существует.")?;
     let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
         .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите удаление позже.")?;
-    if index >= store.subscriptions.len() {
-        return Err("Выбранная подписка больше не существует.".into());
-    }
-
-    let selected_id = store.subscriptions[index].id.clone();
+    store = crate::subscriptions::load_subscriptions()?;
+    let index = store.subscriptions.iter().position(|item| item.id == selected_id)
+        .ok_or_else(|| format!("Подписка {selected_id} больше не существует."))?;
     let mut backup = BackupSession::start("Удаление подписки")?;
     let original_ids: Vec<String> = store.subscriptions.iter().map(|item| item.id.clone()).collect();
     let id_mapping: Vec<(String, String)> = original_ids.iter().enumerate()

@@ -706,8 +706,30 @@ fn parse_selected_tag(response: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_return_after_seconds, describe_duration, is_xray_proxy_cmdline, parse_selected_tag, same_process, ProcessIdentity};
+    use super::{default_return_after_seconds, describe_duration, find_active_balancer, is_xray_proxy_cmdline, parse_selected_tag, same_process, ProcessIdentity};
     use serde_json::json;
+
+    #[test]
+    fn advanced_manual_selection_uses_primary_balancer_even_with_multiple_rules() {
+        let config = json!({
+            "routing": {
+                "balancers": [
+                    {"tag": "xkeen-sub-balancer"},
+                    {"tag": "xkeen-sub-balancer-rezerve"},
+                    {"tag": "xkeen-sub-rest"}
+                ],
+                "rules": [
+                    {"balancerTag": "xkeen-sub-balancer"},
+                    {"balancerTag": "xkeen-sub-balancer-rezerve"},
+                    {"balancerTag": "xkeen-sub-rest"}
+                ]
+            }
+        });
+        assert_eq!(
+            find_active_balancer(&[config]).unwrap(),
+            "xkeen-sub-balancer"
+        );
+    }
 
     #[test]
     fn selected_tag_uses_strategy_first_target() {

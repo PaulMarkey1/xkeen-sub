@@ -275,6 +275,8 @@ fn run_blocked_entries_menu(store: &SubscriptionStore) -> AppResult<()> {
 }
 
 fn apply_change(store: &SubscriptionStore, blacklist: BlacklistStore) -> AppResult<()> {
+    let _lock = crate::update_lock::FileLock::acquire("/opt/var/run/xkeen-sub-update.lock")?
+        .ok_or("Сейчас выполняется обновление или другая операция с конфигурацией. Повторите изменение чёрного списка позже.")?;
     let mut backup=BackupSession::start("Изменение чёрного списка")?;
     backup.set_subscriptions(store.subscriptions.iter().map(|s|s.id.clone()).collect());
     let result=(|| -> AppResult<()> {

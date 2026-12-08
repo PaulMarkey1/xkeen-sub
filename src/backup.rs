@@ -1016,8 +1016,9 @@ fn apply_full_snapshot(record: &BackupRecord) -> AppResult<()> {
     let mut check = Vec::new();
     collect_snapshot_files(&mut check, false)?;
     let actual: BTreeSet<PathBuf> = check.iter()
-        .map(|source| source.path.canonicalize().map_err(|error| format!("Не удалось проверить {}: {error}", source.path.display())))
-        .collect::<Result<_, _>>()?;
+        .map(|source| source.path.clone())
+        .filter(|path| is_full_snapshot_path_for_version(path, version))
+        .collect();
     if actual != snapshot_paths {
         return Err("Набор файлов после восстановления не совпадает со снимком.".into());
     }

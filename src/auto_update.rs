@@ -770,9 +770,6 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
         [action, rest @ ..] if action == "add" => add_job_cli(rest, None),
         [action, rest @ ..] if action == "edit" => {
             let options = parse_cli_options(rest)?;
-            if let Some(key) = options.keys().find(|key| key.as_str() != "id") {
-                return Err(format!("Для {action} неизвестный параметр --{key}.").into());
-            }
             let id = required_option(&options, "id")?.parse::<u64>()
                 .map_err(|_| "--id должен быть номером расписания.")?;
             add_job_cli(rest, Some(id))

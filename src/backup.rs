@@ -246,7 +246,12 @@ impl BackupSession {
         file.flush()?;
         file.sync_all()?;
         if self.id.ends_with("--auto-update") {
-            if let Err(error) = crate::auto_update::log_event(&format!("{level}: {message}")) {
+            let auto_log_message = if level == "SUMMARY" {
+                message.to_owned()
+            } else {
+                format!("{level}: {message}")
+            };
+            if let Err(error) = crate::auto_update::log_event(&auto_log_message) {
                 eprintln!("xkeen-sub auto-update: не удалось записать журнал: {error}");
             }
         }

@@ -730,6 +730,16 @@ mod tests {
     }
 
     #[test]
+    fn edit_job_id_parser_accepts_schedule_parameters() {
+        let args = vec![
+            "--id".to_owned(), "3".to_owned(),
+            "--target".to_owned(), "sub1".to_owned(),
+            "--daily".to_owned(), "07:30".to_owned(),
+        ];
+        assert_eq!(super::parse_edit_job_id(&args).unwrap(), 3);
+    }
+
+    #[test]
     fn interval_keeps_anchor_after_late_execution() {
         let job = Job { id: 1, enabled: true, target: Target::All, schedule: Schedule::Interval { seconds: 21600 }, next_run: ts("2026-11-19 00:00") };
         assert_eq!(show_time(next_occurrence(&job, ts("2026-11-19 06:20")).unwrap()).unwrap(), "2026-11-19 12:00");
@@ -769,9 +779,7 @@ pub fn run_command(args: &[String]) -> AppResult<()> {
         [action] if action == "log" => print_log_cli(),
         [action, rest @ ..] if action == "add" => add_job_cli(rest, None),
         [action, rest @ ..] if action == "edit" => {
-            let options = parse_cli_options(rest)?;
-            let id = required_option(&options, "id")?.parse::<u64>()
-                .map_err(|_| "--id должен быть номером расписания.")?;
+            let id = parse_edit_job_id(rest)?;
             add_job_cli(rest, Some(id))
         }
         [action, rest @ ..] if action == "enable" || action == "disable" || action == "delete" => {
@@ -814,6 +822,12 @@ fn parse_cli_options(args: &[String]) -> AppResult<std::collections::BTreeMap<St
 fn required_option<'a>(options: &'a std::collections::BTreeMap<String, String>, key: &str) -> AppResult<&'a str> {
     options.get(key).map(String::as_str)
         .ok_or_else(|| format!("Не указан обязательный параметр --{key}.").into())
+}
+
+fn parse_edit_job_id(args: &[String]) -> AppResult<u64> {
+    let options = parse_cli_options(args)?;
+    required_option(&options, "id")?.parse::<u64>()
+        .map_err(|_| "--id должен быть номером расписания.".into())
 }
 
 fn add_job_cli(args: &[String], edit_id: Option<u64>) -> AppResult<()> {

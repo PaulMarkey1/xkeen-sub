@@ -295,9 +295,12 @@ fn prepare_configuration(
     if !advanced_mode || advanced_selectors_applied {
         let mut obs_docs: Vec<(String, Value)> =
             docs.iter().map(|doc| (doc.file_name.clone(), doc.value.clone())).collect();
-        let observatory_interval = if advanced_mode { Some("10s") } else { None };
-        obs_updates =
-            prepare_observatory_with_interval(&mut obs_docs, &observatory_tags, observatory_interval)?;
+        let default_observatory_interval = if advanced_mode { "10s" } else { "60s" };
+        obs_updates = crate::observatory::prepare_observatory_preserving_interval(
+            &mut obs_docs,
+            &observatory_tags,
+            default_observatory_interval,
+        )?;
         for (name, value) in obs_docs {
             if let Some(index) = docs.iter().position(|doc| doc.file_name == name) {
                 docs[index].value = value;

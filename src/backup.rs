@@ -1719,8 +1719,23 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{days_from_civil, file_checksum, is_allowed_restore_path, is_full_snapshot_path, parse_mode, parse_record_id, read_full_snapshot_file_count, record_label, validate_relative_path, BackupRecord, BackupSettings, RetentionMode};
+    use super::{days_from_civil, file_checksum, is_allowed_restore_path, is_full_snapshot_path, parse_mode, parse_record_id, read_full_snapshot_file_count, read_full_snapshot_version, is_full_snapshot_path_for_version, record_label, validate_relative_path, BackupRecord, BackupSettings, RetentionMode};
     use std::path::Path;
+
+    #[test]
+    fn full_snapshot_versions_keep_old_scope_and_include_auto_update_in_v2() {
+        let path = std::env::temp_dir().join(format!("xkeen-sub-snapshot-version-{}.log", std::process::id()));
+        std::fs::write(&path, "[2026-12-08 12:00:00] SNAPSHOT: FULL_V1 files=4\n").unwrap();
+        assert_eq!(read_full_snapshot_version(&path), Some(1));
+        assert_eq!(read_full_snapshot_file_count(&path), Some(4));
+        let auto_update = Path::new("/opt/etc/xkeen-sub/auto-update.json");
+        assert!(!is_full_snapshot_path_for_version(auto_update, 1));
+        std::fs::write(&path, "[2026-12-08 12:00:00] SNAPSHOT: FULL_V2 files=5\n").unwrap();
+        assert_eq!(read_full_snapshot_version(&path), Some(2));
+        assert_eq!(read_full_snapshot_file_count(&path), Some(5));
+        assert!(is_full_snapshot_path_for_version(auto_update, 2));
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn recognizes_full_snapshot_marker_in_timestamped_journal_event() {

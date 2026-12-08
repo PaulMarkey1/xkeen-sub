@@ -1596,7 +1596,7 @@ fn is_active_record(record: &BackupRecord) -> bool {
         return false;
     };
     if Path::new("/proc").is_dir() {
-        Path::new(&format!("/proc/{pid}")).exists()
+        matches!(fs::read_to_string(format!("/proc/{pid}/comm")), Ok(name) if name.trim() == "xkeen-sub")
     } else {
         summary.get("status").map(String::as_str) == Some("ВЫПОЛНЯЕТСЯ")
     }

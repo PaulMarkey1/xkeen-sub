@@ -47,10 +47,13 @@ pub fn save_subscriptions(store: &SubscriptionStore) -> Result<(), Box<dyn Error
 fn save_store(path: &Path, store: &SubscriptionStore) -> Result<(), Box<dyn Error>> {
     let parent = path.parent().ok_or("Не удалось определить каталог файла подписок.")?;
     fs::create_dir_all(parent)?;
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.file_type().is_symlink() {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(format!("Отказ от записи: файл подписок является символической ссылкой: {}", path.display()).into());
         }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
 
     let content = format!("{}\n", serde_json::to_string_pretty(store)?);
